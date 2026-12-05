@@ -16,6 +16,9 @@ jobs:
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
+            # Si un paso falla (p. ej. `migrate` por el check commerce.E001 de llaves de
+            # Wompi mal configuradas), no se reinicia gunicorn: sigue la versión anterior.
+            set -e
             cd /home/deploy/autoctonos_backend
             git pull origin main
             source venv/bin/activate

@@ -155,14 +155,20 @@ class Pago(models.Model):
     estado = models.CharField(
         max_length=25, choices=ESTADO_PAGO_CHOICES, default='pendiente')
 
-    # Vínculo con PayU: referencia propia (no confiar en la que mande el cliente) +
-    # lo que PayU devuelve en el webhook de confirmación.
-    referencia_payu = models.CharField(max_length=64, unique=True, db_index=True)
+    # Vínculo con la pasarela (Wompi; los pagos históricos son de PayU, `metodo_pago`
+    # lo dice): referencia propia (nunca la que mande el cliente) + lo que la pasarela
+    # reporta de la transacción. Los `db_column` conservan los nombres de columna de la
+    # época de PayU: renombrar sólo en Django evita que el deploy rompa a los procesos
+    # viejos que siguen corriendo mientras se aplica la migración.
+    referencia = models.CharField(max_length=64, unique=True, db_index=True, db_column='referencia_payu')
     transaction_id = models.CharField(max_length=64, blank=True, default='')
+    # Obsoleto (sólo PayU lo llenaba). Nada lo lee; la columna se borra en un release
+    # posterior, no en el mismo que dejó de usarla.
     order_id_payu = models.CharField(max_length=64, blank=True, default='')
     monto = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     moneda = models.CharField(max_length=3, default='COP')
-    estado_payu = models.CharField(max_length=10, blank=True, default='')
+    # Estado crudo de la pasarela (`APPROVED`, `DECLINED`, `PENDING`…).
+    estado_pasarela = models.CharField(max_length=10, blank=True, default='', db_column='estado_payu')
     raw_response = models.JSONField(null=True, blank=True)
     firma_valida = models.BooleanField(default=False)
     confirmado_en = models.DateTimeField(null=True, blank=True)
@@ -171,7 +177,7 @@ class Pago(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        quien = self.id_usuario.username if self.id_usuario_id else self.referencia_payu
+        quien = self.id_usuario.username if self.id_usuario_id else self.referencia
         return f"Pago {self.id_pago} - {self.id_pedido.id_pedido} - {quien}"
 
     class Meta:

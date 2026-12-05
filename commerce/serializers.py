@@ -32,7 +32,7 @@ class PagoSerializer(serializers.ModelSerializer):
         model = Pago
         fields = [
             'id_pago', 'id_pedido', 'id_usuario', 'metodo_pago', 'estado',
-            'referencia_payu', 'monto', 'moneda', 'estado_payu', 'firma_valida',
+            'referencia', 'monto', 'moneda', 'estado_pasarela', 'firma_valida',
             'confirmado_en',
         ]
 
@@ -51,10 +51,10 @@ class EnvioSerializer(serializers.ModelSerializer):
 # --------------------------------------------------------------- crear pedido
 
 # Espejo de las reglas críticas de `astro_frontend/src/lib/validation/checkout.ts`. El
-# front ya manda los valores normalizados; acá sólo se rechaza lo que no debe llegar a PayU.
+# front ya manda los valores normalizados; acá sólo se rechaza lo que no debe llegar a la pasarela.
 _CELULAR_RE = re.compile(r'^3[0-35]\d{8}$')
 _PESOS_NIT = (3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71)
-TIPOS_DOCUMENTO = ('CC', 'CE', 'NIT', 'PP')  # códigos de PayU (`payerDocumentType`)
+TIPOS_DOCUMENTO = ('CC', 'CE', 'NIT', 'PP')  # válidos tal cual en Wompi (`customer-data:legal-id-type`)
 
 
 def digito_verificacion_nit(base: str) -> int:
@@ -130,8 +130,20 @@ class CrearPedidoRequestSerializer(serializers.Serializer):
     notas = serializers.CharField(required=False, allow_blank=True, default='')
 
 
+class CheckoutWompiSerializer(serializers.Serializer):
+    """Campos del Web Checkout de Wompi. Sin secretos: la firma ya va calculada."""
+    url = serializers.CharField()
+    llave_publica = serializers.CharField()
+    referencia = serializers.CharField()
+    monto_en_centavos = serializers.IntegerField()
+    moneda = serializers.CharField()
+    expiracion = serializers.CharField()
+    firma_integridad = serializers.CharField()
+
+
 class CrearPedidoResponseSerializer(serializers.Serializer):
     id_pedido = serializers.IntegerField()
-    referencia_payu = serializers.CharField()
+    referencia = serializers.CharField()
     total = serializers.DecimalField(max_digits=14, decimal_places=2)
     moneda = serializers.CharField()
+    checkout = CheckoutWompiSerializer()
