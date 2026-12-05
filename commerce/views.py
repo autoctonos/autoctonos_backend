@@ -1,11 +1,13 @@
 import logging
 
+from django.db.models import Prefetch
 from rest_framework import status, viewsets, permissions
 from rest_framework.permissions import AllowAny, BasePermission, SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from products.models import ImagenProducto
 from shipping.services.exceptions import ErrorCotizacion
 
 from .models import Pedido, DetallePedido, Pago, Envio
@@ -191,8 +193,9 @@ class WompiEventosView(APIView):
 class WompiTransaccionView(APIView):
     """`GET pagos/wompi/transacciones/<id>/`: lo usa la página de respuesta del checkout
     (Wompi redirige con `?id=<transacción>`). Consulta a Wompi con la llave privada,
-    reconcilia el Pago (red de seguridad si el evento no llegó) y devuelve sólo el estado
-    y la referencia: nada del comprador.
+    reconcilia el Pago (red de seguridad si el evento no llegó) y devuelve el estado, la
+    referencia y un resumen del pedido sin datos personales del comprador (ver
+    `_resumen_pedido_publico`).
     """
 
     permission_classes = [AllowAny]
@@ -219,4 +222,69 @@ class WompiTransaccionView(APIView):
         pago = procesar_transaccion(tx)
         if pago is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
-        return Response({'estado': pago.estado, 'referencia': pago.referencia})
+        return Response({
+            'estado': pago.estado,
+            'referencia': pago.referencia,
+            'medio_pago': _medio_pago_publico(tx),
+            'pedido': _resumen_pedido_publico(pago.id_pedido_id),
+        })
+
+
+def _medio_pago_publico(tx: dict) -> dict:
+    """Tipo de medio de pago y, en tarjetas, marca + últimos 4 dígitos (lo mismo que
+    muestra el comprobante de Wompi). Nunca el número de Nequi/DaviPlata ni el banco."""
+    metodo = tx.get('payment_method') if isinstance(tx.get('payment_method'), dict) else {}
+    extra = metodo.get('extra') if isinstance(metodo.get('extra'), dict) else {}
+    tipo = str(tx.get('payment_method_type') or metodo.get('type') or '')
+    ultimos = str(extra.get('last_four') or '')
+    return {
+        'tipo': tipo,
+        'marca': str(extra.get('brand') or '') if tipo == 'CARD' else '',
+        'ultimos4': ultimos if tipo == 'CARD' and ultimos.isdigit() and len(ultimos) == 4 else '',
+    }
+
+
+def _resumen_pedido_publico(id_pedido: int) -> dict | None:
+    """Lo que la página de respuesta puede mostrar a quien tenga el id de la transacción:
+    productos, montos, destino (municipio) y plazo de entrega. Sin nombre, correo,
+    teléfono, documento, dirección ni notas del comprador."""
+    pedido = (
+        Pedido.objects.filter(pk=id_pedido)
+        .prefetch_related(
+            Prefetch(
+                'detallepedido_set',
+                queryset=DetallePedido.objects.select_related('id_producto').prefetch_related(
+                    Prefetch('id_producto__imagenproducto_set',
+                             queryset=ImagenProducto.objects.order_by('orden', 'id_imagen'))
+                ).order_by('id_detalle_pedido'),
+            )
+        )
+        .first()
+    )
+    if pedido is None:
+        return None
+
+    items = []
+    for linea in pedido.detallepedido_set.all():
+        imagenes = list(linea.id_producto.imagenproducto_set.all())
+        portada = next((img.url_imagen for img in imagenes if img.url_imagen), None)
+        items.append({
+            'nombre': linea.nombre_producto or linea.id_producto.nombre,
+            'cantidad': linea.cantidad,
+            'subtotal': str(linea.subtotal),
+            'imagen': portada.url if portada else None,
+        })
+
+    return {
+        'items': items,
+        'subtotal_productos': str(pedido.subtotal_productos),
+        'envio': str(pedido.envio),
+        'descuento_envio': str(pedido.descuento_envio),
+        'total': str(pedido.total),
+        'moneda': pedido.moneda,
+        'municipio_destino': pedido.municipio_destino_nombre,
+        'departamento_destino': pedido.departamento_destino_nombre,
+        'entrega_dias_min': pedido.entrega_dias_min,
+        'entrega_dias_max': pedido.entrega_dias_max,
+        'creado': pedido.created_at.isoformat(),
+    }

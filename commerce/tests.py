@@ -207,7 +207,7 @@ class ConfigWompiTests(TestCase):
             'WOMPI_PUBLIC_KEY': 'pub_prod_a', 'WOMPI_PRIVATE_KEY': 'prv_prod_a',
             'WOMPI_INTEGRITY_SECRET': 'prod_integrity_a', 'WOMPI_EVENTS_SECRET': 'prod_events_a',
         }
-        with override_settings(DEBUG=False, **llaves):
+        with override_settings(WOMPI_EXIGIR_PRODUCCION=True, **llaves):
             config = wompi.obtener_config()
         self.assertEqual(config.ambiente, 'prod')
         self.assertEqual(config.api_base, 'https://production.wompi.co/v1')
@@ -224,10 +224,12 @@ class ConfigWompiTests(TestCase):
                 wompi.obtener_config()
 
     def test_sandbox_con_debug_false_exige_permiso_explicito(self):
-        with override_settings(DEBUG=False, **{**LLAVES_SANDBOX, 'WOMPI_PERMITIR_SANDBOX': False}):
+        with override_settings(WOMPI_EXIGIR_PRODUCCION=True, **{**LLAVES_SANDBOX, 'WOMPI_PERMITIR_SANDBOX': False}):
             with self.assertRaises(wompi.ConfiguracionWompiInvalida):
                 wompi.obtener_config()
-        with override_settings(DEBUG=False, **LLAVES_SANDBOX):
+        with override_settings(WOMPI_EXIGIR_PRODUCCION=False, **{**LLAVES_SANDBOX, 'WOMPI_PERMITIR_SANDBOX': False}):
+            self.assertEqual(wompi.obtener_config().ambiente, 'test')
+        with override_settings(WOMPI_EXIGIR_PRODUCCION=True, **LLAVES_SANDBOX):
             self.assertEqual(wompi.obtener_config().ambiente, 'test')
 
     def test_system_check(self):
@@ -486,13 +488,38 @@ class TransaccionWompiAPITests(DatosEnvioMixin, TestCase):
         return reverse('pagos-wompi-transaccion', args=[id_tx])
 
     @mock.patch('commerce.services.wompi.requests.get')
-    def test_reconcilia_y_devuelve_solo_estado_y_referencia(self, get):
-        get.return_value = respuesta_wompi(self.tx)
+    def test_reconcilia_y_devuelve_resumen_sin_datos_personales(self, get):
+        tx = {**self.tx, 'payment_method_type': 'CARD',
+              'payment_method': {'type': 'CARD', 'extra': {'brand': 'VISA', 'last_four': '4242', 'name': 'VISA-4242'}}}
+        get.return_value = respuesta_wompi(tx)
         respuesta = self.client.get(self.url(self.tx['id']))
         self.assertEqual(respuesta.status_code, 200)
-        self.assertEqual(respuesta.json(), {'estado': 'aprobado', 'referencia': self.pago.referencia})
+        cuerpo = respuesta.json()
+        self.assertEqual(cuerpo['estado'], 'aprobado')
+        self.assertEqual(cuerpo['referencia'], self.pago.referencia)
+        self.assertEqual(cuerpo['medio_pago'], {'tipo': 'CARD', 'marca': 'VISA', 'ultimos4': '4242'})
+
+        pedido = cuerpo['pedido']
+        self.assertEqual(pedido['total'], str(self.pago.monto))
+        self.assertEqual(pedido['municipio_destino'], 'Tunja')
+        self.assertEqual(len(pedido['items']), 1)
+        self.assertEqual(pedido['items'][0]['cantidad'], 1)
+        self.assertIn('imagen', pedido['items'][0])
+
+        texto = json.dumps(cuerpo)
+        for dato_personal in (COMPRADOR['nombre'], COMPRADOR['email'], COMPRADOR['telefono'], COMPRADOR['documento']):
+            self.assertNotIn(dato_personal, texto)
         self.pago.refresh_from_db()
         self.assertEqual(self.pago.estado, 'aprobado')
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_nequi_no_expone_el_celular(self, get):
+        tx = {**self.tx, 'payment_method_type': 'NEQUI',
+              'payment_method': {'type': 'NEQUI', 'phone_number': '3991111111', 'extra': {'last_four': '1111'}}}
+        get.return_value = respuesta_wompi(tx)
+        cuerpo = self.client.get(self.url(self.tx['id'])).json()
+        self.assertEqual(cuerpo['medio_pago'], {'tipo': 'NEQUI', 'marca': '', 'ultimos4': ''})
+        self.assertNotIn('3991111111', json.dumps(cuerpo))
 
     @mock.patch('commerce.services.wompi.requests.get')
     def test_transaccion_desconocida_404(self, get):

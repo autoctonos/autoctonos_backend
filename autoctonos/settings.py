@@ -13,25 +13,18 @@ import os
 import dj_database_url
 from pathlib import Path
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 from dotenv import load_dotenv
 load_dotenv(BASE_DIR / ".env")
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
-
-# SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
 
-# SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DEBUG", "True").lower() == "true"
 
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1").split(",")
 API_BASE = os.getenv("API_BASE")
 
-# Requerido para CSRF con HTTPS (panel admin, DRF browsable)
 _trusted = os.environ.get("CSRF_TRUSTED_ORIGINS", "")
 if _trusted:
     CSRF_TRUSTED_ORIGINS = [o.strip() for o in _trusted.split(",")]
@@ -39,7 +32,6 @@ if _trusted:
 MEDIA_URL = "/media/"
 MEDIA_ROOT = os.path.join(BASE_DIR, "media")
 
-# Application definition
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -79,7 +71,6 @@ ROOT_URLCONF = 'autoctonos.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        # templates/admin/base_site.html: marca de Autóctonos en el admin.
         'DIRS': [os.path.join(BASE_DIR, 'templates')],
         'APP_DIRS': True,
         'OPTIONS': {
@@ -95,9 +86,6 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'autoctonos.wsgi.application'
 
-
-# Database
-# https://docs.djangoproject.com/en/5.1/ref/settings/#databases
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 LOCAL_DATABASE_URL = (
@@ -116,13 +104,8 @@ DATABASES = {
     )
 }
 
-# Requerido para Supabase Transaction Pooler (puerto 6543)
-# No necesario con Session Pooler (puerto 5432, recomendado)
 if os.getenv("DB_DISABLE_SERVER_SIDE_CURSORS", "False").lower() == "true":
     DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
-
-# Password validation
-# https://docs.djangoproject.com/en/5.1/ref/settings/#auth-password-validators
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -140,9 +123,6 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 
-# Internationalization
-# https://docs.djangoproject.com/en/5.1/topics/i18n/
-
 LANGUAGE_CODE = 'en-us'
 
 TIME_ZONE = 'UTC'
@@ -152,18 +132,11 @@ USE_I18N = True
 USE_TZ = True
 
 
-# Static files (CSS, JavaScript, Images)
-# https://docs.djangoproject.com/en/5.1/howto/static-files/
-
 STATIC_URL = 'static/'
-
-# Default primary key field type
-# https://docs.djangoproject.com/en/5.1/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-# static/brand/: favicon y emblema (el admin y el dashboard los usan).
 STATICFILES_DIRS = [os.path.join(BASE_DIR, 'static')]
 
 AUTH_USER_MODEL = "users.Usuario"
@@ -192,20 +165,12 @@ REST_FRAMEWORK = {
     'PAGE_SIZE': 20,
 }
 
-# Pasarela de pagos Wompi (commerce/services/wompi.py). Las cuatro credenciales viven
-# SÓLO acá: el frontend (Astro/Vercel) no conoce ninguna; recibe de `pedidos/crear/` la
-# llave pública y la firma de integridad ya calculada. El ambiente (sandbox/producción) lo
-# decide el prefijo de las llaves (`pub_test_…` / `pub_prod_…`): pasar a producción es
-# cambiar estas cuatro variables, no código. Ver `commerce/checks.py`.
 WOMPI_PUBLIC_KEY = os.environ.get("WOMPI_PUBLIC_KEY", "")
 WOMPI_PRIVATE_KEY = os.environ.get("WOMPI_PRIVATE_KEY", "")
 WOMPI_INTEGRITY_SECRET = os.environ.get("WOMPI_INTEGRITY_SECRET", "")
 WOMPI_EVENTS_SECRET = os.environ.get("WOMPI_EVENTS_SECRET", "")
-# Con DEBUG=False se exigen llaves de producción; esto permite el ensayo con llaves de
-# sandbox en el servidor antes de salir a producción.
+WOMPI_EXIGIR_PRODUCCION = not DEBUG
 WOMPI_PERMITIR_SANDBOX = os.environ.get("WOMPI_PERMITIR_SANDBOX", "").lower() in ("1", "true")
-# Vigencia del link de pago. Menor que las 24 h de `limpiar_pedidos_abandonados`, para que
-# no se pueda pagar un pedido que el cron ya canceló.
 WOMPI_EXPIRACION_HORAS = int(os.environ.get("WOMPI_EXPIRACION_HORAS", "12"))
 
 from datetime import timedelta

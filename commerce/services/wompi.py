@@ -114,7 +114,8 @@ def obtener_config() -> ConfigWompi:
         )
 
     ambiente = ambientes.pop()
-    if ambiente == 'test' and not settings.DEBUG and not getattr(settings, 'WOMPI_PERMITIR_SANDBOX', False):
+    exigir_produccion = getattr(settings, 'WOMPI_EXIGIR_PRODUCCION', not settings.DEBUG)
+    if ambiente == 'test' and exigir_produccion and not getattr(settings, 'WOMPI_PERMITIR_SANDBOX', False):
         raise ConfiguracionWompiInvalida(
             "Llaves de sandbox con DEBUG=False. Si es un ensayo en el servidor, define "
             "WOMPI_PERMITIR_SANDBOX=1; para cobrar de verdad usa las llaves de producción."
