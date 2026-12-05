@@ -13,3 +13,9 @@ media/
 
 # Capturas de revisión de diseño (Impeccable): solo locales, no se despliegan.
 .impeccable/review/
+
+skills-lock.json
+.agents/skills
+.claude/skills
+design.json
+.impeccable
