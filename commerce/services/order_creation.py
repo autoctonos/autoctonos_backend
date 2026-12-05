@@ -16,10 +16,14 @@ from shipping.services.repository import construir_entrada
 from ..models import DetallePedido, Envio, Pago, Pedido
 
 
-def _generar_referencia_payu() -> str:
+def _generar_referencia() -> str:
     """Token opaco, no el PK del Pedido: un id secuencial expuesto en la URL de pago
     filtra cuántos pedidos van (volumen de ventas) a cualquiera que mire la referencia."""
     return f"PEDIDO-{secrets.token_hex(8).upper()}"
+
+
+# Wompi exige una referencia única por transacción: cada intento de checkout crea su propio
+# Pedido + Pago, así que nunca se reutiliza.
 
 
 @transaction.atomic
@@ -92,9 +96,9 @@ def crear_pedido_pendiente(datos: dict) -> tuple[Pedido, Pago]:
     pago = Pago.objects.create(
         id_pedido=pedido,
         id_usuario=datos.get('id_usuario'),
-        metodo_pago='payu',
+        metodo_pago='wompi',
         estado='pendiente',
-        referencia_payu=_generar_referencia_payu(),
+        referencia=_generar_referencia(),
         monto=resultado.totales.total,
         moneda='COP',
     )

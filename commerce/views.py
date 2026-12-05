@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework import status, viewsets, permissions
 from rest_framework.permissions import AllowAny, BasePermission, SAFE_METHODS
 from rest_framework.response import Response
@@ -16,7 +18,23 @@ from .serializers import (
     PedidoSerializer,
 )
 from .services.order_creation import crear_pedido_pendiente
-from .services.payu_confirmation import procesar_confirmacion, verificar_firma
+from .services.wompi import (
+    ConfiguracionWompiInvalida,
+    ErrorConsultaWompi,
+    consultar_transaccion,
+    datos_checkout,
+    id_transaccion_valido,
+    obtener_config,
+    procesar_transaccion,
+    verificar_evento,
+)
+
+logger = logging.getLogger(__name__)
+
+_PASARELA_NO_DISPONIBLE = {
+    'code': 'pasarela_no_disponible',
+    'detail': 'Los pagos no están disponibles en este momento. Intenta más tarde.',
+}
 
 
 class IsAdminOrOwner(BasePermission):
@@ -97,6 +115,13 @@ class CrearPedidoView(APIView):
         peticion = CrearPedidoRequestSerializer(data=request.data)
         peticion.is_valid(raise_exception=True)
 
+        # Antes de crear nada: sin pasarela bien configurada no se deja un Pedido huérfano.
+        try:
+            config = obtener_config()
+        except ConfiguracionWompiInvalida as error:
+            logger.error("Checkout deshabilitado: %s", error)
+            return Response(_PASARELA_NO_DISPONIBLE, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
         datos = dict(peticion.validated_data)
         if request.user and request.user.is_authenticated:
             datos['id_usuario'] = request.user
@@ -108,30 +133,90 @@ class CrearPedidoView(APIView):
 
         serializer = CrearPedidoResponseSerializer({
             'id_pedido': pedido.id_pedido,
-            'referencia_payu': pago.referencia_payu,
+            'referencia': pago.referencia,
             'total': pedido.total,
             'moneda': pedido.moneda,
+            'checkout': datos_checkout(pago, config),
         })
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-class PagoConfirmacionView(APIView):
-    """Recibe el webhook de confirmación de PayU (reenviado por
-    `astro_frontend/src/pages/api/payu/confirmation.ts`), verifica la firma y actualiza
-    Pago/Pedido de forma idempotente. Siempre responde 200 salvo payload inválido: PayU
-    reintenta si no recibe 200, y no conviene darle pistas a quien mande una firma
-    inválida sobre por qué falló.
+class WompiEventosView(APIView):
+    """URL de eventos de Wompi (se configura en el dashboard, una por ambiente).
+
+    El evento es sólo un aviso: se verifica su checksum y luego el estado se lee de la API
+    autenticada de Wompi (ver `services/wompi.py`). Respuestas:
+    - 200: procesado o ignorado a propósito (otro tipo de evento, transacción desconocida).
+    - 401: checksum inválido o de otro ambiente. Sin detalle. Wompi reintenta (3 veces en
+      24 h), así que si el secreto estaba mal configurado, los eventos se recuperan al
+      corregirlo.
+    - 502/503: Wompi no respondió o falta configuración → Wompi reintenta.
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = 'confirmar_pago'
 
     def post(self, request):
-        payload = request.data
-        if not isinstance(payload, dict) or not payload.get('reference_sale'):
-            return Response({'detail': 'Payload inválido.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            config = obtener_config()
+        except ConfiguracionWompiInvalida as error:
+            logger.error("Evento de Wompi sin configuración: %s", error)
+            return Response(status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
-        firma_valida = verificar_firma(payload)
-        procesar_confirmacion(payload, firma_valida)
+        payload = request.data
+        if not isinstance(payload, dict):
+            return Response(status=status.HTTP_400_BAD_REQUEST)
+        if payload.get('event') != 'transaction.updated':
+            return Response({'ok': True})
+        if not verificar_evento(payload, config):
+            logger.warning("Evento de Wompi con checksum inválido o de otro ambiente")
+            return Response(status=status.HTTP_401_UNAUTHORIZED)
+
+        id_transaccion = str(((payload.get('data') or {}).get('transaction') or {}).get('id') or '')
+        try:
+            tx = consultar_transaccion(id_transaccion, config)
+        except ErrorConsultaWompi as error:
+            logger.error("No se pudo consultar la transacción del evento: %s", error)
+            return Response(status=status.HTTP_502_BAD_GATEWAY)
+        if tx is None:
+            logger.warning("Evento de Wompi con una transacción que la API no conoce")
+            return Response({'ok': True})
+
+        procesar_transaccion(tx)
         return Response({'ok': True})
+
+
+class WompiTransaccionView(APIView):
+    """`GET pagos/wompi/transacciones/<id>/`: lo usa la página de respuesta del checkout
+    (Wompi redirige con `?id=<transacción>`). Consulta a Wompi con la llave privada,
+    reconcilia el Pago (red de seguridad si el evento no llegó) y devuelve sólo el estado
+    y la referencia: nada del comprador.
+    """
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'consultar_pago'
+
+    def get(self, request, id_transaccion):
+        if not id_transaccion_valido(id_transaccion):
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        try:
+            config = obtener_config()
+        except ConfiguracionWompiInvalida as error:
+            logger.error("Consulta de pago sin configuración de Wompi: %s", error)
+            return Response(_PASARELA_NO_DISPONIBLE, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        try:
+            tx = consultar_transaccion(id_transaccion, config)
+        except ErrorConsultaWompi as error:
+            logger.error("No se pudo consultar la transacción: %s", error)
+            return Response(status=status.HTTP_502_BAD_GATEWAY)
+        if tx is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+
+        pago = procesar_transaccion(tx)
+        if pago is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response({'estado': pago.estado, 'referencia': pago.referencia})

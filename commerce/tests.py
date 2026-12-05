@@ -1,35 +1,64 @@
 import hashlib
+import json
+from datetime import timedelta
 from decimal import Decimal
+from io import StringIO
+from unittest import mock
 
-from django.test import TestCase
+from django.core.checks import Error, Warning
+from django.core.management import call_command
+from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from shipping.services.quote import cotizar
 from shipping.services.repository import construir_entrada
 from shipping.tests import DatosEnvioMixin
 
+from .checks import revisar_config_wompi
 from .models import DetallePedido, Envio, Pago, Pedido
 from .serializers import CompradorSerializer, digito_verificacion_nit
+from .services import wompi
 from .services.order_creation import crear_pedido_pendiente
-from .services.payu_confirmation import procesar_confirmacion, verificar_firma
 
 COMPRADOR = {
     'nombre': 'Ana Pérez', 'email': 'ana@example.com', 'telefono': '3009998877',
     'tipo_documento': 'CC', 'documento': '123456789',
 }
 
+LLAVES_SANDBOX = {
+    'WOMPI_PUBLIC_KEY': 'pub_test_llavePublica',
+    'WOMPI_PRIVATE_KEY': 'prv_test_llavePrivada',
+    'WOMPI_INTEGRITY_SECRET': 'test_integrity_secretoIntegridad',
+    'WOMPI_EVENTS_SECRET': 'test_events_secretoEventos',
+    'WOMPI_PERMITIR_SANDBOX': True,
+}
 
-def new_value(valor):
-    """`new_value` de la doc de PayU (implementación independiente de la del servicio):
-    un decimal si el segundo es cero (`150.00` → `150.0`), si no dos."""
-    texto = f"{Decimal(valor):.2f}"
-    return texto[:-1] if texto.endswith('0') else texto
+
+def checksum_evento(valores, timestamp, secreto):
+    """Checksum de la doc de Wompi, implementación independiente de la del servicio."""
+    base = ''.join(str(v) for v in valores) + str(timestamp) + secreto
+    return hashlib.sha256(base.encode('utf-8')).hexdigest()
 
 
-def firmar(api_key, merchant_id, referencia, valor, moneda, estado):
-    """Firma como la calcula PayU para la URL de confirmación: sobre `new_value`."""
-    base = f"{api_key}~{merchant_id}~{referencia}~{new_value(valor)}~{moneda}~{estado}"
-    return hashlib.md5(base.encode('utf-8')).hexdigest()
+def evento(tx, secreto=LLAVES_SANDBOX['WOMPI_EVENTS_SECRET'], ambiente='test', timestamp=1530291411):
+    return {
+        'event': 'transaction.updated',
+        'data': {'transaction': tx},
+        'environment': ambiente,
+        'signature': {
+            'properties': ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'],
+            'checksum': checksum_evento([tx['id'], tx['status'], tx['amount_in_cents']], timestamp, secreto),
+        },
+        'timestamp': timestamp,
+        'sent_at': '2026-12-05T12:00:00.000Z',
+    }
+
+
+def respuesta_wompi(tx, status_code=200):
+    respuesta = mock.Mock(status_code=status_code)
+    respuesta.json.return_value = {'data': tx}
+    return respuesta
 
 
 class CrearPedidoServiceTests(DatosEnvioMixin, TestCase):
@@ -65,9 +94,9 @@ class CrearPedidoServiceTests(DatosEnvioMixin, TestCase):
         self.assertEqual(pedido.estado, 'pendiente')
 
         self.assertEqual(pago.estado, 'pendiente')
-        self.assertTrue(pago.referencia_payu.startswith('PEDIDO-'))
+        self.assertTrue(pago.referencia.startswith('PEDIDO-'))
         # No debe ser el PK secuencial: exponerlo filtraría el volumen de ventas.
-        self.assertNotEqual(pago.referencia_payu, f"PEDIDO-{pedido.id_pedido}")
+        self.assertNotEqual(pago.referencia, f"PEDIDO-{pedido.id_pedido}")
         self.assertEqual(pago.monto, esperado.totales.total)
 
     def test_producto_no_cotizable_hace_rollback_completo(self):
@@ -87,7 +116,7 @@ class CrearPedidoServiceTests(DatosEnvioMixin, TestCase):
         self.assertEqual(Envio.objects.count(), 0)
         self.assertEqual(Pago.objects.count(), 0)
 
-    def test_referencia_payu_opaca_y_unica(self):
+    def test_referencia_opaca_y_unica(self):
         datos = {
             'comprador': COMPRADOR,
             'id_municipio_destino': self.tunja.id_municipio,
@@ -95,8 +124,8 @@ class CrearPedidoServiceTests(DatosEnvioMixin, TestCase):
         }
         _, pago_1 = crear_pedido_pendiente(datos)
         _, pago_2 = crear_pedido_pendiente(datos)
-        self.assertNotEqual(pago_1.referencia_payu, pago_2.referencia_payu)
-        self.assertTrue(pago_1.referencia_payu.startswith('PEDIDO-'))
+        self.assertNotEqual(pago_1.referencia, pago_2.referencia)
+        self.assertTrue(pago_1.referencia.startswith('PEDIDO-'))
 
     def test_guest_sin_usuario(self):
         datos = {
@@ -108,6 +137,7 @@ class CrearPedidoServiceTests(DatosEnvioMixin, TestCase):
         self.assertIsNone(pedido.id_usuario)
 
 
+@override_settings(**LLAVES_SANDBOX)
 class CrearPedidoAPITests(DatosEnvioMixin, TestCase):
 
     def setUp(self):
@@ -123,7 +153,33 @@ class CrearPedidoAPITests(DatosEnvioMixin, TestCase):
         self.assertEqual(respuesta.status_code, 201)
         cuerpo = respuesta.json()
         self.assertEqual(cuerpo['total'], '178100.00')
-        self.assertTrue(cuerpo['referencia_payu'].startswith('PEDIDO-'))
+        self.assertTrue(cuerpo['referencia'].startswith('PEDIDO-'))
+
+        checkout = cuerpo['checkout']
+        self.assertEqual(checkout['url'], 'https://checkout.wompi.co/p/')
+        self.assertEqual(checkout['llave_publica'], 'pub_test_llavePublica')
+        self.assertEqual(checkout['referencia'], cuerpo['referencia'])
+        self.assertEqual(checkout['monto_en_centavos'], 17810000)
+        self.assertEqual(checkout['moneda'], 'COP')
+        esperada = hashlib.sha256(
+            f"{cuerpo['referencia']}17810000COP{checkout['expiracion']}test_integrity_secretoIntegridad"
+            .encode('utf-8')).hexdigest()
+        self.assertEqual(checkout['firma_integridad'], esperada)
+        # Ningún secreto sale en la respuesta.
+        texto = json.dumps(cuerpo)
+        for secreto in ('prv_test_', 'test_integrity_', 'test_events_'):
+            self.assertNotIn(secreto, texto)
+
+    def test_sin_configuracion_de_wompi_responde_503_sin_crear_pedido(self):
+        with override_settings(WOMPI_PRIVATE_KEY=''):
+            respuesta = self.client.post(self.url, {
+                'comprador': COMPRADOR,
+                'id_municipio_destino': self.tunja.id_municipio,
+                'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
+            }, content_type='application/json')
+        self.assertEqual(respuesta.status_code, 503)
+        self.assertEqual(respuesta.json()['code'], 'pasarela_no_disponible')
+        self.assertEqual(Pedido.objects.count(), 0)
 
     def test_destino_no_soportado_devuelve_422(self):
         respuesta = self.client.post(self.url, {
@@ -135,116 +191,182 @@ class CrearPedidoAPITests(DatosEnvioMixin, TestCase):
         self.assertEqual(respuesta.json()['code'], 'destino_no_soportado')
 
 
-class ConfirmacionPayUTests(DatosEnvioMixin, TestCase):
+class ConfigWompiTests(TestCase):
+
+    def test_sandbox_valido(self):
+        with override_settings(**LLAVES_SANDBOX):
+            config = wompi.obtener_config()
+        self.assertEqual(config.ambiente, 'test')
+        self.assertEqual(config.api_base, 'https://sandbox.wompi.co/v1')
+        # El repr no filtra secretos (logs, tracebacks).
+        self.assertNotIn('prv_test_', repr(config))
+        self.assertNotIn('integrity', repr(config))
+
+    def test_produccion_valido(self):
+        llaves = {
+            'WOMPI_PUBLIC_KEY': 'pub_prod_a', 'WOMPI_PRIVATE_KEY': 'prv_prod_a',
+            'WOMPI_INTEGRITY_SECRET': 'prod_integrity_a', 'WOMPI_EVENTS_SECRET': 'prod_events_a',
+        }
+        with override_settings(DEBUG=False, **llaves):
+            config = wompi.obtener_config()
+        self.assertEqual(config.ambiente, 'prod')
+        self.assertEqual(config.api_base, 'https://production.wompi.co/v1')
+
+    def test_mezcla_de_ambientes_falla_sin_mostrar_llaves(self):
+        with override_settings(**{**LLAVES_SANDBOX, 'WOMPI_PRIVATE_KEY': 'prv_prod_secretisimo'}):
+            with self.assertRaises(wompi.ConfiguracionWompiInvalida) as ctx:
+                wompi.obtener_config()
+        self.assertNotIn('secretisimo', str(ctx.exception))
+
+    def test_prefijo_invalido(self):
+        with override_settings(**{**LLAVES_SANDBOX, 'WOMPI_EVENTS_SECRET': 'otra_cosa'}):
+            with self.assertRaises(wompi.ConfiguracionWompiInvalida):
+                wompi.obtener_config()
+
+    def test_sandbox_con_debug_false_exige_permiso_explicito(self):
+        with override_settings(DEBUG=False, **{**LLAVES_SANDBOX, 'WOMPI_PERMITIR_SANDBOX': False}):
+            with self.assertRaises(wompi.ConfiguracionWompiInvalida):
+                wompi.obtener_config()
+        with override_settings(DEBUG=False, **LLAVES_SANDBOX):
+            self.assertEqual(wompi.obtener_config().ambiente, 'test')
+
+    def test_system_check(self):
+        vacias = {k: '' for k in LLAVES_SANDBOX if k != 'WOMPI_PERMITIR_SANDBOX'}
+        with override_settings(**vacias):
+            self.assertIsInstance(revisar_config_wompi(None)[0], Warning)
+        with override_settings(**{**LLAVES_SANDBOX, 'WOMPI_PUBLIC_KEY': 'pub_prod_x'}):
+            self.assertIsInstance(revisar_config_wompi(None)[0], Error)
+        with override_settings(**LLAVES_SANDBOX):
+            self.assertEqual(revisar_config_wompi(None), [])
+
+
+class FirmasWompiTests(TestCase):
+
+    def test_monto_en_centavos_exacto(self):
+        self.assertEqual(wompi.monto_en_centavos(Decimal('18950.00')), 1895000)
+        self.assertEqual(wompi.monto_en_centavos(Decimal('150.25')), 15025)
+        self.assertEqual(wompi.monto_en_centavos(Decimal('178100')), 17810000)
+        with self.assertRaises(ValueError):
+            wompi.monto_en_centavos(Decimal('10.005'))
+        with self.assertRaises(ValueError):
+            wompi.monto_en_centavos(Decimal('0'))
+        with self.assertRaises(TypeError):
+            wompi.monto_en_centavos(189.5)
+
+    def test_firma_integridad_como_la_doc(self):
+        # Ejemplo de https://docs.wompi.co/docs/colombia/widget-checkout-web/
+        base = 'sk8-438k4-xmxm392-sn2m2490000COP2023-06-09T20:28:50.000Ztest_integrity_Z5mMke9x0k8gpErbDqwrJXMqsI6SFli6'
+        self.assertEqual(
+            wompi.firma_integridad('sk8-438k4-xmxm392-sn2m', 2490000, 'COP', '2023-06-09T20:28:50.000Z',
+                                   'test_integrity_Z5mMke9x0k8gpErbDqwrJXMqsI6SFli6'),
+            hashlib.sha256(base.encode('utf-8')).hexdigest(),
+        )
+
+    def test_formato_expiracion_utc(self):
+        from datetime import datetime, timezone as tz
+        fecha = datetime(2023, 6, 9, 15, 28, 50, 123456, tzinfo=tz(timedelta(hours=-5)))
+        self.assertEqual(wompi.formatear_expiracion(fecha), '2023-06-09T20:28:50.000Z')
+
+
+@override_settings(**LLAVES_SANDBOX)
+class EventoWompiTests(TestCase):
+
+    def setUp(self):
+        self.config = wompi.obtener_config()
+        self.tx = {'id': '1234-1610641025-49201', 'status': 'APPROVED', 'amount_in_cents': 4490000,
+                   'reference': 'PEDIDO-X', 'currency': 'COP'}
+
+    def test_checksum_valido(self):
+        self.assertTrue(wompi.verificar_evento(evento(self.tx), self.config))
+
+    def test_checksum_en_mayusculas_tambien_vale(self):
+        payload = evento(self.tx)
+        payload['signature']['checksum'] = payload['signature']['checksum'].upper()
+        self.assertTrue(wompi.verificar_evento(payload, self.config))
+
+    def test_respeta_el_orden_de_properties(self):
+        payload = evento(self.tx)
+        payload['signature']['properties'] = ['transaction.status', 'transaction.id', 'transaction.amount_in_cents']
+        payload['signature']['checksum'] = checksum_evento(
+            ['APPROVED', self.tx['id'], 4490000], payload['timestamp'], LLAVES_SANDBOX['WOMPI_EVENTS_SECRET'])
+        self.assertTrue(wompi.verificar_evento(payload, self.config))
+
+    def test_secreto_equivocado(self):
+        self.assertFalse(wompi.verificar_evento(evento(self.tx, secreto='test_events_otro'), self.config))
+
+    def test_dato_alterado(self):
+        payload = evento(self.tx)
+        payload['data']['transaction']['amount_in_cents'] = 100
+        self.assertFalse(wompi.verificar_evento(payload, self.config))
+
+    def test_otro_ambiente(self):
+        self.assertFalse(wompi.verificar_evento(evento(self.tx, ambiente='prod'), self.config))
+
+    def test_firma_que_no_cubre_el_id(self):
+        payload = evento(self.tx)
+        payload['signature']['properties'] = ['transaction.status']
+        payload['signature']['checksum'] = checksum_evento(
+            ['APPROVED'], payload['timestamp'], LLAVES_SANDBOX['WOMPI_EVENTS_SECRET'])
+        self.assertFalse(wompi.verificar_evento(payload, self.config))
+
+    def test_payload_incompleto(self):
+        for roto in ({}, {'environment': 'test'}, {**evento(self.tx), 'signature': None},
+                     {**evento(self.tx), 'timestamp': None}):
+            self.assertFalse(wompi.verificar_evento(roto, self.config))
+
+
+class ProcesarTransaccionTests(DatosEnvioMixin, TestCase):
 
     def setUp(self):
         self.crear_datos()
-        pedido, self.pago = crear_pedido_pendiente({
+        self.pedido, self.pago = crear_pedido_pendiente({
             'comprador': COMPRADOR,
             'id_municipio_destino': self.tunja.id_municipio,
             'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
         })
-        self.pedido = pedido
-        self.api_key = 'test-api-key'
-        self.merchant_id = '999888'
-        from django.test import override_settings
-        self._override = override_settings(PAYU_API_KEY=self.api_key)
-        self._override.enable()
-        self.addCleanup(self._override.disable)
 
-    def _payload(self, estado='4', valor=None, sign=None):
-        valor = valor if valor is not None else str(self.pago.monto)
-        payload = {
-            'merchant_id': self.merchant_id,
-            'reference_sale': self.pago.referencia_payu,
-            'value': valor,
-            'currency': 'COP',
-            'state_pol': estado,
-            'transaction_id': 'tx-1',
-            'reference_pol': 'pol-1',
+    def tx(self, status='APPROVED', centavos=None, id_tx='tx-1', moneda='COP'):
+        return {
+            'id': id_tx, 'status': status, 'reference': self.pago.referencia, 'currency': moneda,
+            'amount_in_cents': centavos if centavos is not None else wompi.monto_en_centavos(self.pago.monto),
         }
-        payload['sign'] = sign if sign is not None else firmar(
-            self.api_key, self.merchant_id, payload['reference_sale'], valor, 'COP', estado)
-        return payload
 
-    def test_firma_valida_aprobado_actualiza_pago(self):
-        payload = self._payload(estado='4')
-        firma_valida = verificar_firma(payload)
-        self.assertTrue(firma_valida)
-
-        procesar_confirmacion(payload, firma_valida)
+    def test_aprobado_actualiza_pago(self):
+        wompi.procesar_transaccion(self.tx())
         self.pago.refresh_from_db()
         self.assertEqual(self.pago.estado, 'aprobado')
+        self.assertEqual(self.pago.estado_pasarela, 'APPROVED')
+        self.assertEqual(self.pago.transaction_id, 'tx-1')
         self.assertTrue(self.pago.firma_valida)
         self.assertIsNotNone(self.pago.confirmado_en)
 
-    def test_firma_invalida_no_actualiza_nada(self):
-        payload = self._payload(estado='4', sign='firma-corrupta')
-        firma_valida = verificar_firma(payload)
-        self.assertFalse(firma_valida)
+    def test_idempotente(self):
+        wompi.procesar_transaccion(self.tx())
+        primera = Pago.objects.get(pk=self.pago.pk).confirmado_en
+        wompi.procesar_transaccion(self.tx())
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.confirmado_en, primera)
 
-        procesar_confirmacion(payload, firma_valida)
+    def test_rechazos_cancelan_el_pedido(self):
+        for status in ('DECLINED', 'ERROR', 'VOIDED'):
+            Pago.objects.filter(pk=self.pago.pk).update(estado='pendiente', estado_pasarela='')
+            Pedido.objects.filter(pk=self.pedido.pk).update(estado='pendiente')
+            wompi.procesar_transaccion(self.tx(status=status))
+            self.pago.refresh_from_db()
+            self.pedido.refresh_from_db()
+            self.assertEqual(self.pago.estado, 'rechazado', status)
+            self.assertEqual(self.pedido.estado, 'cancelado', status)
+
+    def test_pendiente_guarda_transaccion_sin_confirmar(self):
+        wompi.procesar_transaccion(self.tx(status='PENDING'))
         self.pago.refresh_from_db()
         self.assertEqual(self.pago.estado, 'pendiente')
+        self.assertEqual(self.pago.transaction_id, 'tx-1')
+        self.assertIsNone(self.pago.confirmado_en)
 
-    def test_webhook_repetido_es_idempotente(self):
-        payload = self._payload(estado='4')
-        firma_valida = verificar_firma(payload)
-        procesar_confirmacion(payload, firma_valida)
-        primera_confirmacion = self.pago.confirmado_en = Pago.objects.get(pk=self.pago.pk).confirmado_en
-
-        procesar_confirmacion(payload, firma_valida)
-        self.pago.refresh_from_db()
-        # Mismo estado ya confirmado: no debe volver a tocar confirmado_en.
-        self.assertEqual(self.pago.confirmado_en, primera_confirmacion)
-
-    def test_rechazado_cancela_el_pedido(self):
-        payload = self._payload(estado='6')
-        firma_valida = verificar_firma(payload)
-        procesar_confirmacion(payload, firma_valida)
-        self.pago.refresh_from_db()
-        self.pedido.refresh_from_db()
-        self.assertEqual(self.pago.estado, 'rechazado')
-        self.assertEqual(self.pedido.estado, 'cancelado')
-
-    def test_firma_usa_new_value_de_un_decimal(self):
-        # Caso de la doc de PayU: `value` 150.00 se firma como 150.0. Con el string tal
-        # cual ("150.00") la firma no coincide y ningún pago real se aprobaría.
-        payload = self._payload(estado='4')
-        self.assertTrue(payload['value'].endswith('.00'))
-        self.assertTrue(verificar_firma(payload))
-        base = f"{self.api_key}~{self.merchant_id}~{payload['reference_sale']}~{payload['value']}~COP~4"
-        payload['sign'] = hashlib.md5(base.encode('utf-8')).hexdigest()
-        self.assertFalse(verificar_firma(payload))
-
-    def test_valor_para_firma(self):
-        from .services.payu_confirmation import valor_para_firma
-        for valor, esperado in [('150.00', '150.0'), ('150.25', '150.25'), ('150.50', '150.5'),
-                                ('150', '150.0'), ('150.5', '150.5'), ('18950.00', '18950.0'),
-                                ('150.20', '150.2'), ('150.05', '150.05')]:
-            self.assertEqual(valor_para_firma(valor), esperado, valor)
-
-    def test_webhook_sin_value_no_valida(self):
-        # El webhook trae `value`; `TX_VALUE` es de la URL de respuesta y no sirve acá.
-        payload = self._payload(estado='4')
-        payload['TX_VALUE'] = payload.pop('value')
-        self.assertFalse(verificar_firma(payload))
-
-    def test_sin_api_key_configurada_nunca_valida(self):
-        from django.test import override_settings
-        payload = self._payload(estado='4')
-        with override_settings(PAYU_API_KEY=None):
-            self.assertFalse(verificar_firma(payload))
-
-    def test_reintento_aprobado_tras_rechazo_reactiva_pedido(self):
-        rechazo = self._payload(estado='6')
-        procesar_confirmacion(rechazo, verificar_firma(rechazo))
-        self.pedido.refresh_from_db()
-        self.assertEqual(self.pedido.estado, 'cancelado')
-
-        aprobado = self._payload(estado='4')
-        aprobado['transaction_id'] = 'tx-2'
-        procesar_confirmacion(aprobado, verificar_firma(aprobado))
+    def test_aprobado_tras_rechazo_reactiva_pedido(self):
+        wompi.procesar_transaccion(self.tx(status='DECLINED'))
+        wompi.procesar_transaccion(self.tx(status='APPROVED', id_tx='tx-2'))
         self.pago.refresh_from_db()
         self.pedido.refresh_from_db()
         self.assertEqual(self.pago.estado, 'aprobado')
@@ -252,35 +374,100 @@ class ConfirmacionPayUTests(DatosEnvioMixin, TestCase):
         self.assertEqual(self.pedido.estado, 'pendiente')
 
     def test_aprobado_es_final(self):
-        aprobado = self._payload(estado='4')
-        procesar_confirmacion(aprobado, verificar_firma(aprobado))
-        # Rechazo de un intento anterior que llega tarde: PayU dice que se ignora.
-        tardio = self._payload(estado='6')
-        procesar_confirmacion(tardio, verificar_firma(tardio))
+        wompi.procesar_transaccion(self.tx())
+        wompi.procesar_transaccion(self.tx(status='DECLINED', id_tx='tx-viejo'))
         self.pago.refresh_from_db()
         self.pedido.refresh_from_db()
         self.assertEqual(self.pago.estado, 'aprobado')
+        self.assertEqual(self.pago.transaction_id, 'tx-1')
         self.assertEqual(self.pedido.estado, 'pendiente')
 
     def test_aprobado_con_monto_distinto_no_se_aplica(self):
-        payload = self._payload(estado='4', valor='1000.00')
-        self.assertTrue(verificar_firma(payload))
-        procesar_confirmacion(payload, True)
+        wompi.procesar_transaccion(self.tx(centavos=100000))
         self.pago.refresh_from_db()
         self.assertEqual(self.pago.estado, 'pendiente')
-        self.assertEqual(self.pago.raw_response['value'], '1000.00')
+        self.assertEqual(self.pago.raw_response['amount_in_cents'], 100000)
 
-    def test_referencia_inexistente_no_falla(self):
-        payload = self._payload(estado='4')
-        payload['reference_sale'] = 'PEDIDO-999999'
-        payload['sign'] = firmar(self.api_key, self.merchant_id, payload['reference_sale'],
-                                 payload['value'], 'COP', '4')
-        firma_valida = verificar_firma(payload)
-        resultado = procesar_confirmacion(payload, firma_valida)
-        self.assertIsNone(resultado)
+    def test_aprobado_con_otra_moneda_no_se_aplica(self):
+        wompi.procesar_transaccion(self.tx(moneda='USD'))
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'pendiente')
+
+    def test_referencia_inexistente(self):
+        tx = self.tx()
+        tx['reference'] = 'PEDIDO-NOEXISTE'
+        self.assertIsNone(wompi.procesar_transaccion(tx))
 
 
-class ConfirmacionPayUAPITests(DatosEnvioMixin, TestCase):
+@override_settings(**LLAVES_SANDBOX)
+class EventosWompiAPITests(DatosEnvioMixin, TestCase):
+
+    def setUp(self):
+        self.crear_datos()
+        self.pedido, self.pago = crear_pedido_pendiente({
+            'comprador': COMPRADOR,
+            'id_municipio_destino': self.tunja.id_municipio,
+            'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
+        })
+        self.url = reverse('pagos-wompi-eventos')
+        self.tx = {
+            'id': '1234-1610641025-49201', 'status': 'APPROVED', 'reference': self.pago.referencia,
+            'currency': 'COP', 'amount_in_cents': wompi.monto_en_centavos(self.pago.monto),
+        }
+
+    def post(self, payload):
+        return self.client.post(self.url, payload, content_type='application/json')
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_evento_valido_aprueba_con_la_transaccion_de_la_api(self, get):
+        get.return_value = respuesta_wompi(self.tx)
+        respuesta = self.post(evento(self.tx))
+        self.assertEqual(respuesta.status_code, 200)
+        get.assert_called_once()
+        url, = get.call_args.args
+        self.assertEqual(url, 'https://sandbox.wompi.co/v1/transactions/1234-1610641025-49201')
+        self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer prv_test_llavePrivada')
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'aprobado')
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_el_cuerpo_del_evento_no_manda(self, get):
+        # El evento dice APPROVED pero la API dice DECLINED: gana la API.
+        get.return_value = respuesta_wompi({**self.tx, 'status': 'DECLINED'})
+        self.assertEqual(self.post(evento(self.tx)).status_code, 200)
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'rechazado')
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_checksum_invalido_401_sin_consultar(self, get):
+        respuesta = self.post(evento(self.tx, secreto='test_events_falso'))
+        self.assertEqual(respuesta.status_code, 401)
+        get.assert_not_called()
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'pendiente')
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_otro_tipo_de_evento_se_ignora(self, get):
+        payload = evento(self.tx)
+        payload['event'] = 'nequi_token.updated'
+        self.assertEqual(self.post(payload).status_code, 200)
+        get.assert_not_called()
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_wompi_caido_502_para_que_reintente(self, get):
+        import requests
+        get.side_effect = requests.ConnectionError('caído')
+        self.assertEqual(self.post(evento(self.tx)).status_code, 502)
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'pendiente')
+
+    def test_sin_configuracion_503(self):
+        with override_settings(WOMPI_EVENTS_SECRET=''):
+            self.assertEqual(self.post(evento(self.tx)).status_code, 503)
+
+
+@override_settings(**LLAVES_SANDBOX)
+class TransaccionWompiAPITests(DatosEnvioMixin, TestCase):
 
     def setUp(self):
         self.crear_datos()
@@ -289,26 +476,33 @@ class ConfirmacionPayUAPITests(DatosEnvioMixin, TestCase):
             'id_municipio_destino': self.tunja.id_municipio,
             'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
         })
-        self.url = reverse('pagos-confirmar')
-        from django.test import override_settings
-        self._override = override_settings(PAYU_API_KEY='test-api-key')
-        self._override.enable()
-        self.addCleanup(self._override.disable)
-
-    def test_confirmar_pago_end_to_end(self):
-        valor = str(self.pago.monto)
-        payload = {
-            'merchant_id': '999888',
-            'reference_sale': self.pago.referencia_payu,
-            'value': valor,
-            'currency': 'COP',
-            'state_pol': '4',
-            'sign': firmar('test-api-key', '999888', self.pago.referencia_payu, valor, 'COP', '4'),
+        self.tx = {
+            'id': '01-1531231271-19365', 'status': 'APPROVED', 'reference': self.pago.referencia,
+            'currency': 'COP', 'amount_in_cents': wompi.monto_en_centavos(self.pago.monto),
+            'customer_email': 'ana@example.com',
         }
-        respuesta = self.client.post(self.url, payload, content_type='application/json')
+
+    def url(self, id_tx):
+        return reverse('pagos-wompi-transaccion', args=[id_tx])
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_reconcilia_y_devuelve_solo_estado_y_referencia(self, get):
+        get.return_value = respuesta_wompi(self.tx)
+        respuesta = self.client.get(self.url(self.tx['id']))
         self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta.json(), {'estado': 'aprobado', 'referencia': self.pago.referencia})
         self.pago.refresh_from_db()
         self.assertEqual(self.pago.estado, 'aprobado')
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_transaccion_desconocida_404(self, get):
+        get.return_value = respuesta_wompi(None, status_code=404)
+        self.assertEqual(self.client.get(self.url('99-1-1')).status_code, 404)
+
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_id_con_caracteres_raros_no_llega_a_wompi(self, get):
+        self.assertEqual(self.client.get(self.url('abc..def')).status_code, 404)
+        get.assert_not_called()
 
 
 class LimpiarPedidosAbandonadosTests(DatosEnvioMixin, TestCase):
@@ -317,8 +511,6 @@ class LimpiarPedidosAbandonadosTests(DatosEnvioMixin, TestCase):
         self.crear_datos()
 
     def _pedido_viejo(self, estado_pago):
-        from datetime import timedelta
-        from django.utils import timezone
         pedido, pago = crear_pedido_pendiente({
             'comprador': COMPRADOR,
             'id_municipio_destino': self.tunja.id_municipio,
@@ -337,6 +529,32 @@ class LimpiarPedidosAbandonadosTests(DatosEnvioMixin, TestCase):
         pagado.refresh_from_db()
         self.assertEqual(abandonado.estado, 'cancelado')
         self.assertEqual(pagado.estado, 'pendiente')
+
+    @override_settings(**LLAVES_SANDBOX)
+    @mock.patch('commerce.services.wompi.requests.get')
+    def test_reconcilia_con_wompi_antes_de_cancelar(self, get):
+        aprobado_sin_evento = self._pedido_viejo('pendiente')
+        en_curso = self._pedido_viejo('pendiente')
+        Pago.objects.filter(id_pedido=aprobado_sin_evento).update(transaction_id='tx-a')
+        Pago.objects.filter(id_pedido=en_curso).update(transaction_id='tx-b')
+        pagos = {p.transaction_id: p for p in Pago.objects.filter(transaction_id__in=['tx-a', 'tx-b'])}
+
+        def responder(url, **kwargs):
+            id_tx = url.rsplit('/', 1)[-1]
+            pago = pagos[id_tx]
+            return respuesta_wompi({
+                'id': id_tx, 'status': 'APPROVED' if id_tx == 'tx-a' else 'PENDING',
+                'reference': pago.referencia, 'currency': 'COP',
+                'amount_in_cents': wompi.monto_en_centavos(pago.monto),
+            })
+        get.side_effect = responder
+
+        call_command('limpiar_pedidos_abandonados', '--apply', stdout=StringIO())
+        aprobado_sin_evento.refresh_from_db()
+        en_curso.refresh_from_db()
+        self.assertEqual(aprobado_sin_evento.estado, 'pendiente')
+        self.assertEqual(Pago.objects.get(id_pedido=aprobado_sin_evento).estado, 'aprobado')
+        self.assertEqual(en_curso.estado, 'pendiente')
 
 
 class CompradorSerializerTests(TestCase):

@@ -6,8 +6,9 @@ producción. Si alguien cambia el tarifario o la cobertura, estos montos lo dela
 
 Cada caso recorre el camino completo que hace el checkout:
 cotizar (`/api/envios/cotizar/`) → crear pedido (`/api/commerce/pedidos/crear/`) →
-confirmación de PayU (`/api/commerce/pagos/confirmar/`), y comprueba que el monto que se
-cotiza, el que queda en el Pedido/Envio y el que confirma PayU son el mismo.
+evento de Wompi (`/api/commerce/pagos/wompi/eventos/`), y comprueba que el monto que se
+cotiza, el que queda en el Pedido/Envio, el que se firma para Wompi y el que Wompi
+confirma son el mismo.
 
 Montos (COP), con el tarifario vigente:
     urbano 8.150 + 3.850/kg adicional · zonal 11.900 + 4.400 · nacional 18.200 + 4.800
@@ -17,6 +18,7 @@ Montos (COP), con el tarifario vigente:
 import hashlib
 from decimal import Decimal
 from io import StringIO
+from unittest import mock
 
 from django.core.management import call_command
 from django.test import TestCase, override_settings
@@ -33,20 +35,29 @@ COMPRADOR = {
     'nombre': 'Ana Pérez', 'email': 'ana@example.com', 'telefono': '3009998877',
     'tipo_documento': 'CC', 'documento': '123456789',
 }
-API_KEY = 'e2e-api-key'
-MERCHANT_ID = '508029'
+LLAVES = {
+    'WOMPI_PUBLIC_KEY': 'pub_test_e2e',
+    'WOMPI_PRIVATE_KEY': 'prv_test_e2e',
+    'WOMPI_INTEGRITY_SECRET': 'test_integrity_e2e',
+    'WOMPI_EVENTS_SECRET': 'test_events_e2e',
+    'WOMPI_PERMITIR_SANDBOX': True,
+}
 
 
-def firma_payu(referencia, valor, estado):
-    """Firma de la URL de confirmación como la calcula PayU: sobre `new_value`
-    (`18950.00` → `18950.0`)."""
-    texto = f"{Decimal(valor):.2f}"
-    valor = texto[:-1] if texto.endswith('0') else texto
-    base = f"{API_KEY}~{MERCHANT_ID}~{referencia}~{valor}~COP~{estado}"
-    return hashlib.md5(base.encode('utf-8')).hexdigest()
+def evento_wompi(tx, timestamp=1700000000):
+    """Evento `transaction.updated` firmado como lo firma Wompi."""
+    base = f"{tx['id']}{tx['status']}{tx['amount_in_cents']}{timestamp}{LLAVES['WOMPI_EVENTS_SECRET']}"
+    return {
+        'event': 'transaction.updated', 'environment': 'test', 'timestamp': timestamp,
+        'data': {'transaction': tx},
+        'signature': {
+            'properties': ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'],
+            'checksum': hashlib.sha256(base.encode('utf-8')).hexdigest(),
+        },
+    }
 
 
-@override_settings(PAYU_API_KEY=API_KEY)
+@override_settings(**LLAVES)
 class PedidosConTarifarioRealTests(TestCase):
 
     @classmethod
@@ -95,7 +106,7 @@ class PedidosConTarifarioRealTests(TestCase):
         return respuesta.json()
 
     def comprar(self, destino, items):
-        """Cotiza, crea el pedido y lo aprueba por PayU. Devuelve (cotización, pedido)."""
+        """Cotiza, crea el pedido y lo aprueba por Wompi. Devuelve (cotización, pedido)."""
         cotizacion = self.cotizar(destino, items)
         respuesta = self.client.post(reverse('pedidos-crear'), {
             'comprador': COMPRADOR,
@@ -104,17 +115,20 @@ class PedidosConTarifarioRealTests(TestCase):
         }, content_type='application/json')
         self.assertEqual(respuesta.status_code, 201, respuesta.content)
         creado = respuesta.json()
-        # Lo que firma prepare.ts para PayU es `totales.total` de la cotización, verbatim.
         self.assertEqual(creado['total'], cotizacion['totales']['total'])
+        # Lo que se firma para Wompi es `totales.total` de la cotización, en centavos.
+        centavos = int(Decimal(cotizacion['totales']['total']) * 100)
+        self.assertEqual(creado['checkout']['monto_en_centavos'], centavos)
 
-        pago = Pago.objects.get(referencia_payu=creado['referencia_payu'])
-        valor = str(pago.monto)
-        self.assertEqual(valor, cotizacion['totales']['total'])
-        confirmacion = self.client.post(reverse('pagos-confirmar'), {
-            'merchant_id': MERCHANT_ID, 'reference_sale': pago.referencia_payu,
-            'value': valor, 'currency': 'COP', 'state_pol': '4',
-            'sign': firma_payu(pago.referencia_payu, valor, '4'),
-        }, content_type='application/json')
+        pago = Pago.objects.get(referencia=creado['referencia'])
+        self.assertEqual(str(pago.monto), cotizacion['totales']['total'])
+        tx = {'id': f"e2e-{pago.pk}", 'status': 'APPROVED', 'reference': pago.referencia,
+              'currency': 'COP', 'amount_in_cents': centavos}
+        respuesta_api = mock.Mock(status_code=200)
+        respuesta_api.json.return_value = {'data': tx}
+        with mock.patch('commerce.services.wompi.requests.get', return_value=respuesta_api):
+            confirmacion = self.client.post(reverse('pagos-wompi-eventos'), evento_wompi(tx),
+                                            content_type='application/json')
         self.assertEqual(confirmacion.status_code, 200)
         pago.refresh_from_db()
         self.assertEqual(pago.estado, 'aprobado')

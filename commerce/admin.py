@@ -117,9 +117,9 @@ class DetallePedidoAdmin(admin.ModelAdmin):
 # -----------------------
 @admin.register(Pago)
 class PagoAdmin(admin.ModelAdmin):
-    list_display = ("id_pago", "id_pedido", "referencia_payu", "monto", "metodo_pago", "estado", "firma_valida", "created_at")
+    list_display = ("id_pago", "id_pedido", "referencia", "monto", "metodo_pago", "estado", "estado_pasarela", "firma_valida", "created_at")
     list_filter = (FechaRecenteFilter, "estado", "metodo_pago", "firma_valida")
-    search_fields = ("id_usuario__username", "id_usuario__email", "id_pedido__id_pedido", "referencia_payu", "transaction_id")
+    search_fields = ("id_usuario__username", "id_usuario__email", "id_pedido__id_pedido", "referencia", "transaction_id")
     ordering = ("-created_at",)
     list_select_related = ("id_pedido", "id_usuario")
     list_per_page = 20

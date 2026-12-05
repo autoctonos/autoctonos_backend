@@ -186,14 +186,27 @@ REST_FRAMEWORK = {
         'envios_destinos': '300/hour',
         'crear_pedido': '60/hour',
         'confirmar_pago': '600/hour',
+        'consultar_pago': '120/hour',
     },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
 }
 
-# Verificación de la firma del webhook de confirmación de PayU (commerce/services/payu_confirmation.py).
-# El secreto vive sólo acá: el frontend (Astro) no lo conoce, sólo reenvía el payload crudo.
-PAYU_API_KEY = os.environ.get("PAYU_API_KEY")
+# Pasarela de pagos Wompi (commerce/services/wompi.py). Las cuatro credenciales viven
+# SÓLO acá: el frontend (Astro/Vercel) no conoce ninguna; recibe de `pedidos/crear/` la
+# llave pública y la firma de integridad ya calculada. El ambiente (sandbox/producción) lo
+# decide el prefijo de las llaves (`pub_test_…` / `pub_prod_…`): pasar a producción es
+# cambiar estas cuatro variables, no código. Ver `commerce/checks.py`.
+WOMPI_PUBLIC_KEY = os.environ.get("WOMPI_PUBLIC_KEY", "")
+WOMPI_PRIVATE_KEY = os.environ.get("WOMPI_PRIVATE_KEY", "")
+WOMPI_INTEGRITY_SECRET = os.environ.get("WOMPI_INTEGRITY_SECRET", "")
+WOMPI_EVENTS_SECRET = os.environ.get("WOMPI_EVENTS_SECRET", "")
+# Con DEBUG=False se exigen llaves de producción; esto permite el ensayo con llaves de
+# sandbox en el servidor antes de salir a producción.
+WOMPI_PERMITIR_SANDBOX = os.environ.get("WOMPI_PERMITIR_SANDBOX", "").lower() in ("1", "true")
+# Vigencia del link de pago. Menor que las 24 h de `limpiar_pedidos_abandonados`, para que
+# no se pueda pagar un pedido que el cron ya canceló.
+WOMPI_EXPIRACION_HORAS = int(os.environ.get("WOMPI_EXPIRACION_HORAS", "12"))
 
 from datetime import timedelta
 
