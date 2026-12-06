@@ -8,7 +8,7 @@ from unittest import mock
 from django.conf import settings
 from django.core.checks import Error, Warning
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -746,6 +746,17 @@ class PedidoAdminTests(DatosEnvioMixin, TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertContains(res, pago.referencia)
 
+    def test_valores_en_pesos(self):
+        from .formato import pesos
+        pedido, pago = self._pedido('aprobado')
+        res = self.client.get(reverse('admin:commerce_pedido_change', args=[pedido.pk]))
+        self.assertContains(res, pesos(pedido.total))
+        self.assertContains(res, pesos(pedido.subtotal_productos))
+        self.assertNotContains(res, f'{pedido.total:.2f}')
+        self.assertContains(self.client.get(self.url_listado), pesos(pedido.total))
+        for nombre in ('admin:commerce_pago_changelist', 'admin:commerce_envio_changelist'):
+            self.assertEqual(self.client.get(reverse(nombre)).status_code, 200)
+
     def test_enviar_solo_pagados(self):
         pagado, _ = self._pedido('aprobado')
         sin_pagar, _ = self._pedido('pendiente')
@@ -1084,3 +1095,14 @@ class ContactoAPITests(TestCase):
                     r = self.client.post(self.url, self.datos, content_type='application/json')
         self.assertEqual(r.status_code, 201)
         self.assertTrue(MensajeContacto.objects.exists())
+
+
+class FormatoPesosTests(SimpleTestCase):
+    def test_formatos(self):
+        from .formato import pesos
+        self.assertEqual(pesos(Decimal('5700.00')), '$5.700')
+        self.assertEqual(pesos(Decimal('1234567')), '$1.234.567')
+        self.assertEqual(pesos(Decimal('5700.50')), '$5.700,50')
+        self.assertEqual(pesos(Decimal('0')), '$0')
+        self.assertEqual(pesos(Decimal('-1000')), '-$1.000')
+        self.assertEqual(pesos(None), '—')
