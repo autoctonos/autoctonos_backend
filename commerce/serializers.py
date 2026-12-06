@@ -211,8 +211,12 @@ class ContactoSerializer(serializers.Serializer):
     # Trampa para bots: el campo está oculto; una persona lo deja vacío.
     sitio_web = serializers.CharField(required=False, allow_blank=True, default='')
 
+    # Mismas reglas que el comprador del checkout (`CompradorSerializer`).
     def validate_nombre(self, valor):
-        return ' '.join(valor.split())
+        valor = ' '.join(valor.split())
+        if any(c.isdigit() for c in valor):
+            raise serializers.ValidationError('El nombre no puede tener números.')
+        return valor
 
     def validate_email(self, valor):
         return valor.strip().lower()
@@ -223,7 +227,7 @@ class ContactoSerializer(serializers.Serializer):
             return ''
         if len(digitos) == 12 and digitos.startswith('57'):
             digitos = digitos[2:]
-        if not _CELULAR_RE.match(digitos):
+        if not _CELULAR_RE.match(digitos) or _todos_iguales(digitos[3:]):
             raise serializers.ValidationError('Celular colombiano inválido: 10 dígitos que empiezan por 3.')
         return digitos
 
