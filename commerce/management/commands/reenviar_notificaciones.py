@@ -30,4 +30,5 @@ class Command(BaseCommand):
                 enviados += 1
             else:
                 fallidos += 1
-        self.stdout.write(f"{enviados} aviso(s) reenviados, {fallidos} siguen fallando.")
+        if enviados or fallidos:  # en silencio si no había nada: corre cada 30 min en cron
+            self.stdout.write(f"{enviados} aviso(s) reenviados, {fallidos} siguen fallando.")

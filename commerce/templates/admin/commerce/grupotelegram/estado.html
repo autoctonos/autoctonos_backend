@@ -1,5 +1,5 @@
 {% extends "admin/base_site.html" %}
-{% load i18n %}
+{% load tz i18n %}
 
 {% block breadcrumbs %}
 <div class="breadcrumbs">
@@ -45,7 +45,7 @@
     <h2>Estado</h2>
     {% if grupo.vinculado and grupo.activo %}
       <p><span class="tg-estado tg-ok">Recibe avisos</span></p>
-      <p>Los pedidos pagados y los pagos rechazados llegan al grupo <b>{{ grupo.titulo|default:"(sin nombre)" }}</b>, vinculado el {{ grupo.vinculado_en|date:"j \d\e F \d\e Y, H:i" }}.</p>
+      <p>Los pedidos pagados y los pagos rechazados llegan al grupo <b>{{ grupo.titulo|default:"(sin nombre)" }}</b>, vinculado el {% language "es" %}{% timezone "America/Bogota" %}{{ grupo.vinculado_en|date:"j \d\e F \d\e Y, g:i a" }}{% endtimezone %}{% endlanguage %}.</p>
     {% elif grupo.vinculado %}
       <p><span class="tg-estado tg-pausa">Pausado</span></p>
       <p>El grupo <b>{{ grupo.titulo }}</b> está vinculado, pero los avisos están pausados.</p>
@@ -53,7 +53,7 @@
       <p><span class="tg-estado tg-no">Sin grupo vinculado</span></p>
       <p>Todavía no llega ningún aviso. Vincula el grupo del equipo para empezar.</p>
     {% endif %}
-    {% if fallidos %}<p>⚠️ {{ fallidos }} aviso{{ fallidos|pluralize }} no se pudo enviar al grupo. El sistema lo vuelve a intentar solo; mientras tanto revisa los <a href="{% url 'admin:commerce_pedido_changelist' %}?pago=aprobado">pedidos pagados</a>.</p>{% endif %}
+    {% if fallidos %}<p>⚠️ {% if fallidos == 1 %}1 aviso no se pudo enviar{% else %}{{ fallidos }} avisos no se pudieron enviar{% endif %} al grupo. El sistema los vuelve a intentar solo; mientras tanto revisa los <a href="{% url 'admin:commerce_pedido_changelist' %}?pago=aprobado">pedidos pagados</a>.</p>{% endif %}
 
     <div class="tg-acciones">
       {% if grupo.vinculado %}
