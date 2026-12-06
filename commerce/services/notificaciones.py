@@ -222,12 +222,20 @@ def correo_comprador(pago: Pago) -> EmailMultiAlternatives:
 
 # ---------------------------------------------------------------- envío
 
+def correo_configurado() -> bool:
+    """Hay cuenta SMTP. Sin ella no se registra el correo al comprador: Django usaría el
+    backend de consola y dejaría los datos del comprador en los logs del servidor."""
+    return bool(settings.EMAIL_HOST_USER)
+
+
 def registrar_eventos(pago: Pago, nuevo_estado: str) -> None:
     """Crea los avisos del cambio de estado y programa su envío tras el commit.
 
     Llamar dentro de la transacción que cambió el estado del pago.
     """
     for tipo in TIPOS_POR_ESTADO.get(nuevo_estado, ()):
+        if tipo == 'aprobado_comprador' and not correo_configurado():
+            continue
         try:
             with transaction.atomic():
                 aviso = NotificacionEnviada.objects.create(id_pago=pago, tipo=tipo)
