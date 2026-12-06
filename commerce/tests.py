@@ -17,7 +17,7 @@ from shipping.services.repository import construir_entrada
 from shipping.tests import DatosEnvioMixin
 
 from .checks import revisar_config_wompi
-from .models import DetallePedido, Envio, Pago, Pedido
+from .models import DetallePedido, Envio, NotificacionEnviada, Pago, Pedido
 from .serializers import CompradorSerializer, digito_verificacion_nit
 from .services import wompi
 from .services.order_creation import crear_pedido_pendiente
@@ -794,6 +794,7 @@ TOKEN_PRUEBA = '123456:TOKEN-SECRETO-de-prueba'
 @override_settings(
     TELEGRAM_BOT_TOKEN=TOKEN_PRUEBA,
     EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    EMAIL_HOST_USER='productos@example.com',
     DEFAULT_FROM_EMAIL='Autóctonos <productos@example.com>',
     EMAIL_REPLY_TO='productos@example.com',
     ADMIN_BASE_URL='https://api.example.com',
@@ -864,6 +865,15 @@ class AvisosDePagoTests(DatosEnvioMixin, TestCase):
 
         from .models import NotificacionEnviada
         self.assertEqual(NotificacionEnviada.objects.filter(enviado_en__isnull=False).count(), 2)
+
+    @override_settings(EMAIL_HOST_USER='')
+    def test_sin_gmail_no_registra_correo_al_comprador(self):
+        """Sin SMTP no hay correo: ni se marca enviado ni se escribe en los logs."""
+        from django.core import mail
+        self._procesar()
+        self.assertEqual(len(self.enviados), 1)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(list(NotificacionEnviada.objects.values_list('tipo', flat=True)), ['aprobado_equipo'])
 
     def test_rechazado_avisa_solo_al_equipo_con_motivo(self):
         from django.core import mail
