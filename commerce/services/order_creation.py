@@ -9,6 +9,7 @@ totales que mande el cliente.
 import secrets
 
 from django.db import transaction
+from django.utils import timezone
 
 from shipping.services.quote import cotizar
 from shipping.services.repository import construir_entrada
@@ -29,12 +30,17 @@ def _generar_referencia() -> str:
 @transaction.atomic
 def crear_pedido_pendiente(datos: dict) -> tuple[Pedido, Pago]:
     """`datos`: dict con `comprador` (nombre/email/telefono/tipo_documento/documento),
-    `id_municipio_destino`, `items` (lista de {id_producto, cantidad}) y `notas` opcional.
+    `id_municipio_destino`, `items` (lista de {id_producto, cantidad}) y opcionales `notas`,
+    `entrega` ({direccion, codigo_postal}), `consentimiento` (ya validado por
+    `CrearPedidoRequestSerializer`: términos y datos en True + versiones) e `ip_cliente`.
 
     Deja propagar `shipping.services.exceptions.ErrorCotizacion` — la vista la traduce a
     HTTP 422, igual que `CotizarView`.
     """
     comprador = datos['comprador']
+    entrega = datos.get('entrega') or {}
+    consentimiento = datos.get('consentimiento') or {}
+    ahora = timezone.now()
     entrada = construir_entrada(datos['id_municipio_destino'], datos['items'])
     resultado = cotizar(entrada)
 
@@ -46,6 +52,13 @@ def crear_pedido_pendiente(datos: dict) -> tuple[Pedido, Pago]:
         comprador_tipo_documento=comprador.get('tipo_documento', ''),
         comprador_documento=comprador.get('documento', ''),
         notas=datos.get('notas') or '',
+        direccion_entrega=entrega.get('direccion', ''),
+        codigo_postal=entrega.get('codigo_postal', ''),
+        acepto_terminos_en=ahora if consentimiento.get('terminos') else None,
+        autorizo_datos_en=ahora if consentimiento.get('datos') else None,
+        version_terminos=consentimiento.get('version_terminos', ''),
+        version_politica_datos=consentimiento.get('version_politica', ''),
+        ip_consentimiento=datos.get('ip_cliente') if consentimiento else None,
         id_municipio_destino_id=resultado.destino.id_municipio,
         municipio_destino_nombre=resultado.destino.nombre,
         departamento_destino_nombre=resultado.destino.departamento,

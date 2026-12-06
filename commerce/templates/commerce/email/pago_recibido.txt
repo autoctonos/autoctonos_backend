@@ -1,0 +1,30 @@
+{% autoescape off %}Hola{% if nombre %} {{ nombre }}{% endif %},
+
+Recibimos tu pago. Tu pedido quedó confirmado y los productores ya lo están alistando.
+
+Referencia del pedido: {{ referencia }}
+
+Tu pedido:
+{% for item in items %}  • {{ item.cantidad }} × {{ item.nombre }} — {{ item.subtotal }}
+{% endfor %}
+Productos: {{ subtotal }}
+Envío: {{ envio }}{% if descuento %}
+Descuento en envío: −{{ descuento }}{% endif %}
+Total pagado: {{ total }} ({{ medio_pago }})
+
+Entrega: {% if direccion %}{{ direccion }}, {% endif %}{{ destino }}{% if entrega %}
+Tiempo estimado: {{ entrega }}{% endif %}
+
+¿Qué sigue?
+1. Los productores alistan tu pedido.
+2. Lo despachamos y te contactamos si hace falta algún dato.
+3. Lo recibes en la dirección indicada.
+
+¿Dudas? Responde a este correo{% if correo_contacto %} o escríbenos a {{ correo_contacto }}{% endif %} con tu referencia.
+
+Autóctonos — productos de nuestros productores
+{{ url_tienda }}
+
+Tratamiento de datos personales: {{ url_politica }}
+Términos y condiciones: {{ url_terminos }}
+{% endautoescape %}

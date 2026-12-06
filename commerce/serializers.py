@@ -123,11 +123,59 @@ class CompradorSerializer(serializers.Serializer):
         return datos
 
 
+_DIRECCION_RE = re.compile(r"^[\w\s#.,°º/()'-]+$")
+
+
+class EntregaSerializer(serializers.Serializer):
+    """Espejo de `validateAddress`/`validateZip` del front."""
+    direccion = serializers.CharField(max_length=120)
+    codigo_postal = serializers.CharField(max_length=10, required=False, allow_blank=True, default='')
+
+    def validate_direccion(self, valor):
+        valor = ' '.join(valor.split())
+        if (
+            len(valor) < 6
+            or not re.search(r'\d', valor)
+            or not re.search(r'[^\W\d_]', valor)
+            or not _DIRECCION_RE.match(valor)
+        ):
+            raise serializers.ValidationError('Dirección inválida (ej. Calle 10 # 5-23).')
+        return valor
+
+    def validate_codigo_postal(self, valor):
+        valor = re.sub(r'\D', '', valor or '')
+        if valor and len(valor) != 6:
+            raise serializers.ValidationError('El código postal tiene 6 dígitos.')
+        return valor
+
+
+class ConsentimientoSerializer(serializers.Serializer):
+    """Autorizaciones del checkout. Ambas son obligatorias: sin ellas no se crea el pedido."""
+    terminos = serializers.BooleanField()
+    datos = serializers.BooleanField()
+    version_terminos = serializers.CharField(max_length=20)
+    version_politica = serializers.CharField(max_length=20)
+
+    def validate_terminos(self, valor):
+        if valor is not True:
+            raise serializers.ValidationError('Debes aceptar los términos y condiciones.')
+        return valor
+
+    def validate_datos(self, valor):
+        if valor is not True:
+            raise serializers.ValidationError('Debes autorizar el tratamiento de tus datos personales.')
+        return valor
+
+
 class CrearPedidoRequestSerializer(serializers.Serializer):
     comprador = CompradorSerializer()
+    entrega = EntregaSerializer()
+    consentimiento = ConsentimientoSerializer()
+    # IP del comprador según Astro (la petición llega server-to-server desde Vercel).
+    ip_cliente = serializers.IPAddressField(required=False, allow_null=True, default=None)
     id_municipio_destino = serializers.IntegerField(min_value=1)
     items = ItemSolicitadoSerializer(many=True, allow_empty=False)
-    notas = serializers.CharField(required=False, allow_blank=True, default='')
+    notas = serializers.CharField(required=False, allow_blank=True, default='', max_length=300)
 
 
 class CheckoutWompiSerializer(serializers.Serializer):
@@ -147,3 +195,45 @@ class CrearPedidoResponseSerializer(serializers.Serializer):
     total = serializers.DecimalField(max_digits=14, decimal_places=2)
     moneda = serializers.CharField()
     checkout = CheckoutWompiSerializer()
+
+
+# --------------------------------------------------------------- contacto
+
+class ContactoSerializer(serializers.Serializer):
+    nombre = serializers.CharField(min_length=2, max_length=80)
+    email = serializers.EmailField(max_length=254)
+    telefono = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    asunto = serializers.CharField(min_length=3, max_length=120)
+    mensaje = serializers.CharField(min_length=10, max_length=1000)
+    referencia_pedido = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
+    autorizo_datos = serializers.BooleanField()
+    version_politica = serializers.CharField(max_length=20)
+    # Trampa para bots: el campo está oculto; una persona lo deja vacío.
+    sitio_web = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def validate_nombre(self, valor):
+        return ' '.join(valor.split())
+
+    def validate_email(self, valor):
+        return valor.strip().lower()
+
+    def validate_telefono(self, valor):
+        digitos = re.sub(r'\D', '', valor or '')
+        if not digitos:
+            return ''
+        if len(digitos) == 12 and digitos.startswith('57'):
+            digitos = digitos[2:]
+        if not _CELULAR_RE.match(digitos):
+            raise serializers.ValidationError('Celular colombiano inválido: 10 dígitos que empiezan por 3.')
+        return digitos
+
+    def validate_referencia_pedido(self, valor):
+        valor = (valor or '').strip().upper()
+        if valor and not re.fullmatch(r'PEDIDO-[0-9A-F]{6,32}', valor):
+            raise serializers.ValidationError('La referencia tiene la forma PEDIDO-XXXXXXXX.')
+        return valor
+
+    def validate_autorizo_datos(self, valor):
+        if valor is not True:
+            raise serializers.ValidationError('Autoriza el tratamiento de tus datos para poder responderte.')
+        return valor

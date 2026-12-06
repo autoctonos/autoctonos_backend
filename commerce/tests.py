@@ -27,6 +27,9 @@ COMPRADOR = {
     'tipo_documento': 'CC', 'documento': '123456789',
 }
 
+ENTREGA = {'direccion': 'Calle 10 # 5-23', 'codigo_postal': '150001'}
+CONSENTIMIENTO = {'terminos': True, 'datos': True, 'version_terminos': '2026-12', 'version_politica': '2026-12'}
+
 LLAVES_SANDBOX = {
     'WOMPI_PUBLIC_KEY': 'pub_test_llavePublica',
     'WOMPI_PRIVATE_KEY': 'prv_test_llavePrivada',
@@ -147,7 +150,7 @@ class CrearPedidoAPITests(DatosEnvioMixin, TestCase):
 
     def test_crear_pedido_end_to_end(self):
         respuesta = self.client.post(self.url, {
-            'comprador': COMPRADOR,
+            'comprador': COMPRADOR, 'entrega': ENTREGA, 'consentimiento': CONSENTIMIENTO,
             'id_municipio_destino': self.tunja.id_municipio,
             'items': [{'id_producto': self.queso.id_producto, 'cantidad': 5}],
         }, content_type='application/json')
@@ -174,7 +177,7 @@ class CrearPedidoAPITests(DatosEnvioMixin, TestCase):
     def test_sin_configuracion_de_wompi_responde_503_sin_crear_pedido(self):
         with override_settings(WOMPI_PRIVATE_KEY=''):
             respuesta = self.client.post(self.url, {
-                'comprador': COMPRADOR,
+                'comprador': COMPRADOR, 'entrega': ENTREGA, 'consentimiento': CONSENTIMIENTO,
                 'id_municipio_destino': self.tunja.id_municipio,
                 'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
             }, content_type='application/json')
@@ -184,12 +187,60 @@ class CrearPedidoAPITests(DatosEnvioMixin, TestCase):
 
     def test_destino_no_soportado_devuelve_422(self):
         respuesta = self.client.post(self.url, {
-            'comprador': COMPRADOR,
+            'comprador': COMPRADOR, 'entrega': ENTREGA, 'consentimiento': CONSENTIMIENTO,
             'id_municipio_destino': 999999,
             'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
         }, content_type='application/json')
         self.assertEqual(respuesta.status_code, 422)
         self.assertEqual(respuesta.json()['code'], 'destino_no_soportado')
+
+
+    def _post(self, **cambios):
+        cuerpo = {
+            'comprador': COMPRADOR, 'entrega': ENTREGA, 'consentimiento': CONSENTIMIENTO,
+            'ip_cliente': '190.85.10.20',
+            'id_municipio_destino': self.tunja.id_municipio,
+            'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
+        }
+        cuerpo.update(cambios)
+        return self.client.post(self.url, cuerpo, content_type='application/json')
+
+    def test_guarda_direccion_y_prueba_de_autorizacion(self):
+        respuesta = self._post(notas='Portería')
+        self.assertEqual(respuesta.status_code, 201, respuesta.content)
+        pedido = Pedido.objects.get(pk=respuesta.json()['id_pedido'])
+        self.assertEqual(pedido.direccion_entrega, 'Calle 10 # 5-23')
+        self.assertEqual(pedido.codigo_postal, '150001')
+        self.assertIsNotNone(pedido.acepto_terminos_en)
+        self.assertIsNotNone(pedido.autorizo_datos_en)
+        self.assertEqual(pedido.version_terminos, '2026-12')
+        self.assertEqual(pedido.version_politica_datos, '2026-12')
+        self.assertEqual(pedido.ip_consentimiento, '190.85.10.20')
+
+    def test_sin_autorizacion_no_crea_pedido(self):
+        for consentimiento in (
+            None,
+            {**CONSENTIMIENTO, 'datos': False},
+            {**CONSENTIMIENTO, 'terminos': False},
+            {'terminos': True, 'datos': True},  # sin versiones
+        ):
+            cuerpo = {} if consentimiento is None else {'consentimiento': consentimiento}
+            if consentimiento is None:
+                respuesta = self.client.post(self.url, {
+                    'comprador': COMPRADOR, 'entrega': ENTREGA,
+                    'id_municipio_destino': self.tunja.id_municipio,
+                    'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
+                }, content_type='application/json')
+            else:
+                respuesta = self._post(**cuerpo)
+            self.assertEqual(respuesta.status_code, 400, consentimiento)
+        self.assertEqual(Pedido.objects.count(), 0)
+
+    def test_direccion_obligatoria_y_valida(self):
+        for entrega in ({'direccion': ''}, {'direccion': 'Calle sin número'}, {'direccion': '12345'},
+                        {'direccion': 'Calle 10 <script>'}, {'direccion': 'Calle 10 # 5', 'codigo_postal': '123'}):
+            self.assertEqual(self._post(entrega=entrega).status_code, 400, entrega)
+        self.assertEqual(Pedido.objects.count(), 0)
 
 
 class ConfigWompiTests(TestCase):
@@ -723,3 +774,303 @@ class PedidoAdminTests(DatosEnvioMixin, TestCase):
         res = self.client.get(reverse('admin:users_usuario_change', args=[self.admin.pk]))
         self.assertEqual(res.status_code, 200)
         self.assertNotContains(res, 'name="groups"')
+
+
+
+class _RespuestaTelegram:
+    def __init__(self, resultado=None, ok=True, status_code=200, description='', parameters=None):
+        self.status_code = status_code
+        self._json = {'ok': ok, 'result': resultado, 'description': description}
+        if parameters:
+            self._json['parameters'] = parameters
+
+    def json(self):
+        return self._json
+
+
+TOKEN_PRUEBA = '123456:TOKEN-SECRETO-de-prueba'
+
+
+@override_settings(
+    TELEGRAM_BOT_TOKEN=TOKEN_PRUEBA,
+    EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    DEFAULT_FROM_EMAIL='Autóctonos <productos@example.com>',
+    EMAIL_REPLY_TO='productos@example.com',
+    ADMIN_BASE_URL='https://api.example.com',
+    FRONTEND_URL='https://tienda.example.com',
+)
+class AvisosDePagoTests(DatosEnvioMixin, TestCase):
+    """Aprobado → Telegram al equipo + correo al comprador; rechazado → Telegram; una vez."""
+
+    def setUp(self):
+        from .models import GrupoTelegram
+        self.crear_datos()
+        GrupoTelegram.objects.create(pk=1, chat_id=-100123, titulo='Pedidos', vinculado_en=timezone.now())
+        self.pedido, self.pago = crear_pedido_pendiente({
+            'comprador': {**COMPRADOR, 'nombre': 'Ana <b>Pérez</b>'},
+            'entrega': {'direccion': 'Calle 10 # 5-23', 'codigo_postal': '150001'},
+            'consentimiento': CONSENTIMIENTO,
+            'id_municipio_destino': self.tunja.id_municipio,
+            'items': [{'id_producto': self.queso.id_producto, 'cantidad': 2}],
+            'notas': 'Dejar en portería',
+        })
+        self.enviados = []
+
+    def _post_telegram(self, url, json=None, timeout=None):
+        self.enviados.append((url, json))
+        return _RespuestaTelegram({'message_id': 1})
+
+    def tx(self, status='APPROVED', **extra):
+        return {
+            'id': 'tx-1', 'status': status, 'reference': self.pago.referencia, 'currency': 'COP',
+            'amount_in_cents': wompi.monto_en_centavos(self.pago.monto),
+            'payment_method_type': 'CARD',
+            'payment_method': {'extra': {'brand': 'VISA', 'last_four': '4242'}},
+            **extra,
+        }
+
+    def _procesar(self, status='APPROVED', **extra):
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=self._post_telegram):
+            with self.captureOnCommitCallbacks(execute=True):
+                wompi.procesar_transaccion(self.tx(status, **extra))
+
+    def test_aprobado_avisa_al_equipo_y_al_comprador(self):
+        from django.core import mail
+        self._procesar()
+        self.assertEqual(len(self.enviados), 1)
+        url, datos = self.enviados[0]
+        self.assertTrue(url.endswith('/sendMessage'))
+        self.assertEqual(datos['chat_id'], -100123)
+        self.assertTrue(datos['protect_content'])
+        texto = datos['text']
+        for esperado in (self.pago.referencia, '3009998877', 'ana@example.com', 'CC 123456789',
+                         'Calle 10 # 5-23', 'CP 150001', self.queso.nombre, 'Visa •••• 4242', 'Dejar en portería'):
+            self.assertIn(esperado, texto)
+        # Los datos del cliente van escapados (parse_mode HTML).
+        self.assertIn('Ana &lt;b&gt;Pérez&lt;/b&gt;', texto)
+        botones = [b[0]['url'] for b in datos['reply_markup']['inline_keyboard']]
+        self.assertIn(f'https://api.example.com/admin/commerce/pedido/{self.pedido.pk}/change/', botones)
+        self.assertTrue(any(b.startswith('https://wa.me/573009998877?text=') for b in botones))
+
+        self.assertEqual(len(mail.outbox), 1)
+        correo = mail.outbox[0]
+        self.assertEqual(correo.to, ['ana@example.com'])
+        self.assertEqual(correo.reply_to, ['productos@example.com'])
+        self.assertIn(self.pago.referencia, correo.subject)
+        self.assertIn('Calle 10 # 5-23', correo.body)
+        html = correo.alternatives[0][0]
+        self.assertIn('https://tienda.example.com/legal/tratamiento-de-datos', html)
+        self.assertNotIn('123456789', correo.body + html)  # sin documento en el correo
+
+        from .models import NotificacionEnviada
+        self.assertEqual(NotificacionEnviada.objects.filter(enviado_en__isnull=False).count(), 2)
+
+    def test_rechazado_avisa_solo_al_equipo_con_motivo(self):
+        from django.core import mail
+        self._procesar('DECLINED', status_message='Fondos insuficientes')
+        self.assertEqual(len(self.enviados), 1)
+        texto = self.enviados[0][1]['text']
+        self.assertIn('Pago rechazado', texto)
+        self.assertIn('Fondos insuficientes', texto)
+        self.assertIn('3009998877', texto)
+        self.assertNotIn('123456789', texto)       # sin documento
+        self.assertNotIn('Calle 10 # 5-23', texto)  # sin dirección
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_reintentos_no_duplican(self):
+        from django.core import mail
+        self._procesar()
+        self._procesar()
+        self.assertEqual(len(self.enviados), 1)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_pendiente_no_avisa(self):
+        self._procesar('PENDING')
+        self.assertEqual(self.enviados, [])
+
+    def test_fallo_queda_registrado_sin_token_y_se_reintenta(self):
+        from io import StringIO
+        from .models import NotificacionEnviada
+
+        def caido(url, json=None, timeout=None):
+            import requests
+            raise requests.ConnectionError(f'no se pudo conectar a {url}')
+
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=caido):
+            with self.assertLogs('commerce.services.notificaciones', 'ERROR') as logs:
+                with self.captureOnCommitCallbacks(execute=True):
+                    wompi.procesar_transaccion(self.tx())
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'aprobado')  # el pago no se afecta
+        aviso = NotificacionEnviada.objects.get(tipo='aprobado_equipo')
+        self.assertIsNone(aviso.enviado_en)
+        self.assertIn('ConnectionError', aviso.error)
+        self.assertNotIn('TOKEN-SECRETO', aviso.error + ''.join(logs.output))
+
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=self._post_telegram):
+            call_command('reenviar_notificaciones', stdout=StringIO())
+        aviso.refresh_from_db()
+        self.assertIsNotNone(aviso.enviado_en)
+        self.assertEqual(aviso.intentos, 2)
+
+    def test_pausado_no_envia(self):
+        from .models import GrupoTelegram, NotificacionEnviada
+        GrupoTelegram.objects.update(activo=False)
+        with self.assertLogs('commerce.services.notificaciones', 'ERROR'):
+            self._procesar()
+        self.assertEqual(self.enviados, [])
+        self.assertIn('pausados', NotificacionEnviada.objects.get(tipo='aprobado_equipo').error)
+
+    def test_grupo_migrado_a_supergrupo(self):
+        from .models import GrupoTelegram
+        llamadas = []
+
+        def migra(url, json=None, timeout=None):
+            llamadas.append(json['chat_id'])
+            if json['chat_id'] == -100123:
+                return _RespuestaTelegram(ok=False, status_code=400, description='group upgraded',
+                                          parameters={'migrate_to_chat_id': -1009999})
+            return _RespuestaTelegram({'message_id': 2})
+
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=migra):
+            with self.captureOnCommitCallbacks(execute=True):
+                wompi.procesar_transaccion(self.tx())
+        self.assertEqual(llamadas, [-100123, -1009999])
+        self.assertEqual(GrupoTelegram.actual().chat_id, -1009999)
+
+
+@override_settings(
+    TELEGRAM_BOT_TOKEN=TOKEN_PRUEBA,
+    STORAGES={**settings.STORAGES, 'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'}},
+)
+class VincularTelegramTests(TestCase):
+    """El grupo se vincula con un código de un uso escrito en el grupo."""
+
+    def setUp(self):
+        from users.models import Usuario
+        self.admin = Usuario.objects.create_superuser('jefe', 'jefe@example.com', 'clave-segura-123')
+        self.client.force_login(self.admin)
+        self.url = reverse('admin:commerce_grupotelegram_changelist')
+        self.actualizaciones = []
+        self.enviados = []
+
+    def _api(self, url, json=None, timeout=None):
+        metodo = url.rsplit('/', 1)[-1]
+        if metodo == 'getMe':
+            return _RespuestaTelegram({'username': 'AutoctonosBot'})
+        if metodo == 'getUpdates':
+            return _RespuestaTelegram([] if json.get('offset') else self.actualizaciones)
+        self.enviados.append(json)
+        return _RespuestaTelegram({'message_id': 1})
+
+    def _mensaje(self, texto, chat_id=-100555, tipo='supergroup', update_id=10):
+        self.actualizaciones.append({'update_id': update_id, 'message': {
+            'text': texto, 'chat': {'id': chat_id, 'type': tipo, 'title': 'Pedidos Autóctonos'}}})
+
+    def _accion(self, accion):
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=self._api):
+            return self.client.post(self.url, {'accion': accion}, follow=True)
+
+    def _codigo(self, respuesta):
+        import re
+        return re.search(r'/vincular@AutoctonosBot ([A-Z0-9]{6})', respuesta.content.decode()).group(1)
+
+    def test_vincula_con_el_codigo_correcto(self):
+        from .models import GrupoTelegram
+        codigo = self._codigo(self._accion('vincular'))
+        self._mensaje('hola', update_id=9)
+        self._mensaje(f'/vincular@AutoctonosBot {codigo}')
+        respuesta = self._accion('verificar')
+        self.assertContains(respuesta, 'Grupo vinculado')
+        grupo = GrupoTelegram.actual()
+        self.assertEqual(grupo.chat_id, -100555)
+        self.assertEqual(grupo.titulo, 'Pedidos Autóctonos')
+        self.assertEqual(grupo.codigo_hash, '')  # un solo uso
+        self.assertEqual(self.enviados[-1]['chat_id'], -100555)  # el bot confirmó en el grupo
+        self.assertNotIn(codigo, grupo.codigo_hash)
+
+    def test_codigo_falso_de_otro_bot_o_privado_no_vincula(self):
+        from .models import GrupoTelegram
+        codigo = self._codigo(self._accion('vincular'))
+        self._mensaje('/vincular@AutoctonosBot ZZZZZZ', update_id=1)
+        self._mensaje(f'/vincular@OtroBot {codigo}', update_id=2)
+        self._mensaje(f'/vincular@AutoctonosBot {codigo}', chat_id=777, tipo='private', update_id=3)
+        self.assertContains(self._accion('verificar'), 'Todavía no vemos el mensaje')
+        self.assertIsNone(GrupoTelegram.actual().chat_id)
+
+    def test_codigo_vencido(self):
+        from .models import GrupoTelegram
+        codigo = self._codigo(self._accion('vincular'))
+        GrupoTelegram.objects.update(codigo_creado_en=timezone.now() - timedelta(minutes=16))
+        self._mensaje(f'/vincular@AutoctonosBot {codigo}')
+        self.assertContains(self._accion('verificar'), 'venció')
+        self.assertIsNone(GrupoTelegram.actual().chat_id)
+
+    def test_sin_token_lo_explica(self):
+        with override_settings(TELEGRAM_BOT_TOKEN=''):
+            self.assertContains(self.client.get(self.url), 'todavía no están activos')
+
+    def test_desvincular_avisa_en_el_grupo(self):
+        from .models import GrupoTelegram
+        GrupoTelegram.objects.create(pk=1, chat_id=-100555, titulo='Pedidos', vinculado_en=timezone.now())
+        self._accion('desvincular')
+        self.assertIsNone(GrupoTelegram.actual().chat_id)
+        self.assertIn('ya no recibirá', self.enviados[-1]['text'])
+
+
+@override_settings(TELEGRAM_BOT_TOKEN=TOKEN_PRUEBA, ADMIN_BASE_URL='https://api.example.com')
+class ContactoAPITests(TestCase):
+    """El formulario de contacto guarda el mensaje y avisa al grupo de Telegram."""
+
+    def setUp(self):
+        from .models import GrupoTelegram
+        GrupoTelegram.objects.create(pk=1, chat_id=-100123, vinculado_en=timezone.now())
+        self.url = reverse('contacto')
+        self.enviados = []
+        self.datos = {
+            'nombre': 'Ana  Pérez', 'email': 'ANA@example.com', 'telefono': '300 999 8877',
+            'asunto': 'Mi pedido', 'mensaje': '¿Cuándo llega mi pedido <b>urgente</b>?',
+            'referencia_pedido': 'pedido-1a2b3c4d', 'autorizo_datos': True, 'version_politica': '2026-12',
+        }
+
+    def _post(self, **cambios):
+        def api(url, json=None, timeout=None):
+            self.enviados.append(json)
+            return _RespuestaTelegram({'message_id': 1})
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=api):
+            with self.captureOnCommitCallbacks(execute=True):
+                return self.client.post(self.url, {**self.datos, **cambios}, content_type='application/json')
+
+    def test_guarda_y_avisa(self):
+        from .models import MensajeContacto
+        self.assertEqual(self._post().status_code, 201)
+        m = MensajeContacto.objects.get()
+        self.assertEqual((m.nombre, m.email, m.telefono, m.referencia_pedido),
+                         ('Ana Pérez', 'ana@example.com', '3009998877', 'PEDIDO-1A2B3C4D'))
+        self.assertIsNotNone(m.autorizo_datos_en)
+        self.assertIn('&lt;b&gt;urgente&lt;/b&gt;', self.enviados[0]['text'])
+        self.assertTrue(self.enviados[0]['protect_content'])
+
+    def test_sin_autorizacion_rechaza(self):
+        from .models import MensajeContacto
+        self.assertEqual(self._post(autorizo_datos=False).status_code, 400)
+        self.assertFalse(MensajeContacto.objects.exists())
+
+    def test_bot_trampa_no_guarda(self):
+        from .models import MensajeContacto
+        self.assertEqual(self._post(sitio_web='http://spam').status_code, 201)
+        self.assertFalse(MensajeContacto.objects.exists())
+        self.assertEqual(self.enviados, [])
+
+    def test_telegram_caido_igual_guarda(self):
+        from .models import MensajeContacto
+        import requests
+
+        def caido(url, json=None, timeout=None):
+            raise requests.ConnectionError('x')
+        with mock.patch('commerce.services.telegram.requests.post', side_effect=caido):
+            with self.assertLogs('commerce.services.notificaciones', 'ERROR'):
+                with self.captureOnCommitCallbacks(execute=True):
+                    r = self.client.post(self.url, self.datos, content_type='application/json')
+        self.assertEqual(r.status_code, 201)
+        self.assertTrue(MensajeContacto.objects.exists())

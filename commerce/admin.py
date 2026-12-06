@@ -3,14 +3,11 @@ from datetime import timedelta
 from django.contrib import admin, messages
 from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 
-from .models import DetallePedido, Envio, Pago, Pedido
+from .models import DetallePedido, Envio, GrupoTelegram, MensajeContacto, NotificacionEnviada, Pago, Pedido
 
 
-# -----------------------
-# Filtros personalizados de fecha
-# -----------------------
 class FechaRecenteFilter(admin.SimpleListFilter):
     title = "período"
     parameter_name = "periodo"
@@ -61,7 +58,6 @@ ESTADO_PAGO_TEXTO = {
     "rechazado": "Rechazado",
 }
 
-# Colores del admin (fondo, texto): verde = cobrado, ámbar = esperando, rojo = no cobrado.
 COLOR_ESTADO_PAGO = {
     "aprobado": ("#e3f1e8", "#1f5a3a"),
     "pendiente": ("#fbf1d9", "#7a5200"),
@@ -76,11 +72,6 @@ def _ultimo_pago(campo):
     )
 
 
-# -----------------------
-# Acciones masivas sobre Pedido
-# -----------------------
-# Un pedido sólo se despacha si su pago está aprobado. Las acciones omiten (y cuentan)
-# los que no cumplen, en vez de cambiarlos a ciegas.
 def _con_pago_aprobado(queryset):
     return queryset.filter(Exists(Pago.objects.filter(id_pedido=OuterRef("pk"), estado="aprobado")))
 
@@ -132,9 +123,6 @@ def cancelar_pedidos(modeladmin, request, queryset):
     )
 
 
-# -----------------------
-# Inline: DetallePedido dentro de Pedido
-# -----------------------
 class DetallePedidoInline(admin.TabularInline):
     model = DetallePedido
     extra = 0
@@ -167,9 +155,20 @@ class PagoInline(admin.TabularInline):
         return False
 
 
-# -----------------------
-# Admin de Pedido
-# -----------------------
+class NotificacionInline(admin.TabularInline):
+    """Avisos del pago (Telegram al equipo, correo al comprador): si salieron o fallaron."""
+
+    model = NotificacionEnviada
+    extra = 0
+    fields = ("tipo", "enviado_en", "intentos", "error")
+    readonly_fields = fields
+    can_delete = False
+    verbose_name_plural = "Avisos"
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Pedido)
 class PedidoAdmin(admin.ModelAdmin):
     list_display = ("id_pedido", "referencia", "comprador_nombre", "estado_pago", "estado", "total", "num_items", "created_at")
@@ -183,9 +182,50 @@ class PedidoAdmin(admin.ModelAdmin):
     actions = [marcar_enviado, marcar_entregado, cancelar_pedidos]
     inlines = [PagoInline, EnvioInline, DetallePedidoInline]
     date_hierarchy = "created_at"
+    fieldsets = (
+        (None, {"fields": ("estado", "avisos")}),
+        ("Comprador", {"fields": (
+            "comprador_nombre", "comprador_telefono", "comprador_email",
+            ("comprador_tipo_documento", "comprador_documento"), "id_usuario",
+        )}),
+        ("Entrega", {"fields": (
+            "direccion_entrega", ("municipio_destino_nombre", "departamento_destino_nombre"),
+            "codigo_postal", ("entrega_dias_min", "entrega_dias_max"), "notas",
+        )}),
+        ("Valores (cotizados al crear el pedido)", {"fields": (
+            ("subtotal_productos", "envio", "descuento_envio", "total"),
+            ("flete", "sobreflete", "empaque", "moneda"),
+        )}),
+        ("Autorizaciones del comprador (Ley 1581)", {"classes": ("collapse",), "fields": (
+            ("acepto_terminos_en", "version_terminos"),
+            ("autorizo_datos_en", "version_politica_datos"),
+            "ip_consentimiento", "created_at",
+        )}),
+    )
+    readonly_fields = (
+        "avisos", "id_usuario", "municipio_destino_nombre", "departamento_destino_nombre",
+        "entrega_dias_min", "entrega_dias_max",
+        "subtotal_productos", "envio", "descuento_envio", "total", "flete", "sobreflete",
+        "empaque", "moneda", "acepto_terminos_en", "version_terminos", "autorizo_datos_en",
+        "version_politica_datos", "ip_consentimiento", "created_at",
+    )
 
-    # Parámetros que significan «el usuario ya eligió qué ver»: con cualquiera de ellos
-    # no se aplica el recorte por defecto a 30 días.
+    @admin.display(description="Avisos")
+    def avisos(self, obj):
+        avisos = NotificacionEnviada.objects.filter(id_pago__id_pedido=obj).order_by("created_at")
+        if not avisos:
+            return "—"
+        partes = []
+        for aviso in avisos:
+            ok = aviso.enviado_en is not None
+            fondo, texto = COLOR_ESTADO_PAGO["aprobado" if ok else "rechazado"]
+            partes.append(format_html(
+                '<span title="{}" style="background:{};color:{};padding:2px 8px;border-radius:999px;'
+                'font-weight:600;font-size:11px;white-space:nowrap;margin-right:6px">{} {}</span>',
+                aviso.error, fondo, texto, "✓" if ok else "✗", aviso.get_tipo_display(),
+            ))
+        return format_html_join("", "{}", ((p,) for p in partes))
+
     _PARAMETROS_DE_FILTRO = ("periodo", "pago", "estado", "q")
 
     def get_queryset(self, request):
@@ -193,8 +233,6 @@ class PedidoAdmin(admin.ModelAdmin):
             pago_estado=_ultimo_pago("estado"),
             pago_referencia=_ultimo_pago("referencia"),
         )
-        # Por defecto el listado muestra sólo los últimos 30 días. Sólo el listado: la
-        # página de un pedido (y sus acciones) debe abrir aunque sea más viejo.
         es_listado = getattr(request.resolver_match, "url_name", "") == "commerce_pedido_changelist"
         filtrado = any(request.GET.get(p) for p in self._PARAMETROS_DE_FILTRO) or any(
             clave.startswith("created_at__") for clave in request.GET
@@ -225,9 +263,6 @@ class PedidoAdmin(admin.ModelAdmin):
         return obj.detallepedido_set.count()
 
 
-# -----------------------
-# Admin de DetallePedido
-# -----------------------
 @admin.register(DetallePedido)
 class DetallePedidoAdmin(admin.ModelAdmin):
     """Registrado sólo para el enlace desde el inline del pedido; oculto del índice
@@ -244,11 +279,9 @@ class DetallePedidoAdmin(admin.ModelAdmin):
     show_full_result_count = False
 
 
-# -----------------------
-# Admin de Pago
-# -----------------------
 @admin.register(Pago)
 class PagoAdmin(admin.ModelAdmin):
+    inlines = [NotificacionInline]
     list_display = ("id_pago", "id_pedido", "referencia", "monto", "metodo_pago", "estado", "estado_pasarela", "firma_valida", "created_at")
     list_filter = (FechaRecenteFilter, "estado", "metodo_pago", "firma_valida")
     search_fields = ("id_usuario__username", "id_usuario__email", "id_pedido__id_pedido", "referencia", "transaction_id")
@@ -260,9 +293,6 @@ class PagoAdmin(admin.ModelAdmin):
     date_hierarchy = "created_at"
 
 
-# -----------------------
-# Admin de Envio
-# -----------------------
 @admin.register(Envio)
 class EnvioAdmin(admin.ModelAdmin):
     list_display = ("id_envio", "id_pedido", "id_productor", "id_municipio_origen", "trayecto_aplicado", "total_grupo", "estado", "created_at")
@@ -274,3 +304,116 @@ class EnvioAdmin(admin.ModelAdmin):
     list_max_show_all = 100
     show_full_result_count = False
     date_hierarchy = "created_at"
+
+
+
+@admin.register(GrupoTelegram)
+class GrupoTelegramAdmin(admin.ModelAdmin):
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_urls(self):
+        from django.urls import path
+        nombre = f"{self.opts.app_label}_{self.opts.model_name}"
+        return [
+            path("", self.admin_site.admin_view(self.estado_view), name=f"{nombre}_changelist"),
+            path("<path:object_id>/", self.admin_site.admin_view(self.redirigir), name=f"{nombre}_change"),
+        ]
+
+    def redirigir(self, request, object_id):
+        from django.shortcuts import redirect
+        return redirect("admin:commerce_grupotelegram_changelist")
+
+    def estado_view(self, request):
+        from django.shortcuts import redirect
+        from django.template.response import TemplateResponse
+
+        from .services import telegram
+
+        if not self.has_change_permission(request):
+            from django.core.exceptions import PermissionDenied
+            raise PermissionDenied
+
+        grupo = GrupoTelegram.actual()
+        codigo = None
+        bot = ""
+        if request.method == "POST":
+            accion = request.POST.get("accion")
+            try:
+                if accion == "vincular":
+                    bot = telegram.usuario_bot()
+                    codigo = telegram.nuevo_codigo()
+                elif accion == "verificar":
+                    if telegram.buscar_vinculacion():
+                        messages.success(request, "Grupo vinculado. El bot confirmó en el grupo.")
+                        return redirect(request.path)
+                    bot = telegram.usuario_bot()
+                    messages.warning(
+                        request,
+                        "Todavía no vemos el mensaje en el grupo. Revisa que el bot @" + bot + " esté "
+                        "en el grupo y que pegaste el mensaje completo, y vuelve a intentar.",
+                    )
+                    grupo.refresh_from_db()
+                elif accion == "probar":
+                    telegram.enviar(
+                        "🔔 <b>Mensaje de prueba</b> desde el admin de Autóctonos. "
+                        "Los avisos de pedidos llegan a este grupo.",
+                        chat_id=grupo.chat_id,
+                    )
+                    messages.success(request, "Mensaje de prueba enviado al grupo.")
+                    return redirect(request.path)
+                elif accion in ("pausar", "reanudar"):
+                    GrupoTelegram.objects.filter(pk=grupo.pk).update(activo=accion == "reanudar")
+                    messages.success(request, "Avisos reanudados." if accion == "reanudar" else "Avisos pausados.")
+                    return redirect(request.path)
+                elif accion == "desvincular":
+                    telegram.desvincular()
+                    messages.success(request, "Grupo desvinculado. Ya no se enviarán avisos.")
+                    return redirect(request.path)
+            except telegram.ErrorTelegram as error:
+                messages.error(request, str(error))
+                grupo.refresh_from_db()
+
+        contexto = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Avisos de pedidos por Telegram",
+            "grupo": grupo,
+            "configurado": telegram.configurado(),
+            "codigo": codigo,
+            "bot": bot,
+            "codigo_pendiente": telegram.codigo_vigente(grupo),
+            "minutos_codigo": telegram.MINUTOS_CODIGO,
+            "fallidos": NotificacionEnviada.objects.filter(enviado_en__isnull=True).exclude(error="").count(),
+        }
+        return TemplateResponse(request, "admin/commerce/grupotelegram/estado.html", contexto)
+
+
+@admin.action(description="Marcar como atendidos")
+def marcar_atendido(modeladmin, request, queryset):
+    messages.success(request, f"{queryset.update(atendido=True)} mensaje(s) marcados como atendidos.")
+
+
+@admin.register(MensajeContacto)
+class MensajeContactoAdmin(admin.ModelAdmin):
+    list_display = ("created_at", "nombre", "asunto", "email", "telefono", "referencia_pedido", "atendido")
+    list_filter = ("atendido", FechaRecenteFilter)
+    search_fields = ("nombre", "email", "asunto", "mensaje", "referencia_pedido")
+    list_editable = ("atendido",)
+    actions = [marcar_atendido]
+    readonly_fields = (
+        "nombre", "email", "telefono", "asunto", "mensaje", "referencia_pedido",
+        "autorizo_datos_en", "version_politica_datos", "ip", "created_at",
+    )
+    fieldsets = (
+        (None, {"fields": ("atendido", "created_at", "asunto", "mensaje", "referencia_pedido")}),
+        ("Contacto", {"fields": ("nombre", "email", "telefono")}),
+        ("Autorización (Ley 1581)", {"classes": ("collapse",), "fields": ("autorizo_datos_en", "version_politica_datos", "ip")}),
+    )
+
+    def has_add_permission(self, request):
+        return False

@@ -35,6 +35,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..models import Pago, Pedido
+from .notificaciones import registrar_eventos
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +324,10 @@ def procesar_transaccion(tx: dict) -> Pago | None:
         pago.confirmado_en = timezone.now()
     pago.save()
     logger.info("Wompi: pago %s → %s", pago.referencia, nuevo_estado)
+
+    # Avisos (Telegram al equipo, correo al comprador): una vez por pago y evento, después
+    # del commit; un fallo de envío no afecta el pago.
+    registrar_eventos(pago, nuevo_estado)
 
     # El estado de Pago (cobro) y el de Pedido (logística) son cosas distintas: un pago
     # aprobado no adelanta el pedido a "enviado"/"entregado", eso lo decide el despacho.

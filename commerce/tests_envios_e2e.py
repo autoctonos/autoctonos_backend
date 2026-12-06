@@ -110,6 +110,8 @@ class PedidosConTarifarioRealTests(TestCase):
         cotizacion = self.cotizar(destino, items)
         respuesta = self.client.post(reverse('pedidos-crear'), {
             'comprador': COMPRADOR,
+            'entrega': {'direccion': 'Calle 10 # 5-23'},
+            'consentimiento': {'terminos': True, 'datos': True, 'version_terminos': '2026-12', 'version_politica': '2026-12'},
             'id_municipio_destino': destino.id_municipio,
             'items': [{'id_producto': p.id_producto, 'cantidad': c} for p, c in items],
         }, content_type='application/json')
