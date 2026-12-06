@@ -5,6 +5,7 @@ from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
+from .formato import pesos
 from .models import DetallePedido, Envio, GrupoTelegram, MensajeContacto, NotificacionEnviada, Pago, Pedido
 
 
@@ -123,11 +124,23 @@ def cancelar_pedidos(modeladmin, request, queryset):
     )
 
 
+def _en_pesos(campo, etiqueta):
+    """Columna o campo de solo lectura que muestra un valor de dinero como `$5.700`."""
+
+    @admin.display(description=etiqueta, ordering=campo)
+    def mostrar(self, obj):
+        return pesos(getattr(obj, campo))
+
+    return mostrar
+
+
 class DetallePedidoInline(admin.TabularInline):
     model = DetallePedido
     extra = 0
-    fields = ("id_producto", "id_envio", "cantidad", "precio", "subtotal")
-    readonly_fields = ("id_producto", "id_envio", "cantidad", "precio", "subtotal")
+    fields = ("id_producto", "id_envio", "cantidad", "precio_cop", "subtotal_cop")
+    readonly_fields = fields
+    precio_cop = _en_pesos("precio", "Precio")
+    subtotal_cop = _en_pesos("subtotal", "Subtotal")
     can_delete = False
     show_change_link = True
 
@@ -135,8 +148,11 @@ class DetallePedidoInline(admin.TabularInline):
 class EnvioInline(admin.TabularInline):
     model = Envio
     extra = 0
-    fields = ("id_productor", "id_municipio_origen", "trayecto_aplicado", "flete", "sobreflete", "total_grupo", "estado")
-    readonly_fields = ("id_productor", "id_municipio_origen", "trayecto_aplicado", "flete", "sobreflete", "total_grupo")
+    fields = ("id_productor", "id_municipio_origen", "trayecto_aplicado", "flete_cop", "sobreflete_cop", "total_grupo_cop", "estado")
+    readonly_fields = ("id_productor", "id_municipio_origen", "trayecto_aplicado", "flete_cop", "sobreflete_cop", "total_grupo_cop")
+    flete_cop = _en_pesos("flete", "Flete")
+    sobreflete_cop = _en_pesos("sobreflete", "Sobreflete")
+    total_grupo_cop = _en_pesos("total_grupo", "Total del envío")
     can_delete = False
     show_change_link = True
 
@@ -146,8 +162,9 @@ class PagoInline(admin.TabularInline):
 
     model = Pago
     extra = 0
-    fields = ("referencia", "metodo_pago", "estado", "estado_pasarela", "monto", "transaction_id", "confirmado_en", "created_at")
+    fields = ("referencia", "metodo_pago", "estado", "estado_pasarela", "monto_cop", "transaction_id", "confirmado_en", "created_at")
     readonly_fields = fields
+    monto_cop = _en_pesos("monto", "Monto")
     can_delete = False
     show_change_link = True
 
@@ -171,7 +188,7 @@ class NotificacionInline(admin.TabularInline):
 
 @admin.register(Pedido)
 class PedidoAdmin(admin.ModelAdmin):
-    list_display = ("id_pedido", "referencia", "comprador_nombre", "estado_pago", "estado", "total", "num_items", "created_at")
+    list_display = ("id_pedido", "referencia", "comprador_nombre", "estado_pago", "estado", "total_cop", "num_items", "created_at")
     list_filter = (FechaRecenteFilter, EstadoPagoFilter, "estado")
     search_fields = ("pago__referencia", "pago__transaction_id", "id_usuario__username", "id_usuario__email", "comprador_nombre", "comprador_email")
     ordering = ("-created_at",)
@@ -192,9 +209,9 @@ class PedidoAdmin(admin.ModelAdmin):
             "direccion_entrega", ("municipio_destino_nombre", "departamento_destino_nombre"),
             "codigo_postal", ("entrega_dias_min", "entrega_dias_max"), "notas",
         )}),
-        ("Valores (cotizados al crear el pedido)", {"fields": (
-            ("subtotal_productos", "envio", "descuento_envio", "total"),
-            ("flete", "sobreflete", "empaque", "moneda"),
+        ("Valores en pesos (cotizados al crear el pedido)", {"fields": (
+            ("subtotal_productos_cop", "envio_cop", "descuento_envio_cop", "total_cop"),
+            ("flete_cop", "sobreflete_cop", "empaque_cop"),
         )}),
         ("Autorizaciones del comprador (Ley 1581)", {"classes": ("collapse",), "fields": (
             ("acepto_terminos_en", "version_terminos"),
@@ -205,10 +222,18 @@ class PedidoAdmin(admin.ModelAdmin):
     readonly_fields = (
         "avisos", "id_usuario", "municipio_destino_nombre", "departamento_destino_nombre",
         "entrega_dias_min", "entrega_dias_max",
-        "subtotal_productos", "envio", "descuento_envio", "total", "flete", "sobreflete",
-        "empaque", "moneda", "acepto_terminos_en", "version_terminos", "autorizo_datos_en",
+        "subtotal_productos_cop", "envio_cop", "descuento_envio_cop", "total_cop", "flete_cop",
+        "sobreflete_cop", "empaque_cop", "acepto_terminos_en", "version_terminos", "autorizo_datos_en",
         "version_politica_datos", "ip_consentimiento", "created_at",
     )
+
+    subtotal_productos_cop = _en_pesos("subtotal_productos", "Subtotal productos")
+    envio_cop = _en_pesos("envio", "Envío")
+    descuento_envio_cop = _en_pesos("descuento_envio", "Descuento envío")
+    total_cop = _en_pesos("total", "Total")
+    flete_cop = _en_pesos("flete", "Flete")
+    sobreflete_cop = _en_pesos("sobreflete", "Sobreflete")
+    empaque_cop = _en_pesos("empaque", "Empaque")
 
     @admin.display(description="Avisos")
     def avisos(self, obj):
@@ -271,7 +296,8 @@ class DetallePedidoAdmin(admin.ModelAdmin):
     def get_model_perms(self, request):
         return {}
 
-    list_display = ("id_detalle_pedido", "id_pedido", "id_producto", "cantidad", "precio")
+    list_display = ("id_detalle_pedido", "id_pedido", "id_producto", "cantidad", "precio_cop")
+    precio_cop = _en_pesos("precio", "Precio")
     search_fields = ("id_pedido__id_pedido", "id_producto__nombre")
     list_select_related = ("id_pedido", "id_pedido__id_usuario", "id_producto")
     list_per_page = 50
@@ -282,7 +308,8 @@ class DetallePedidoAdmin(admin.ModelAdmin):
 @admin.register(Pago)
 class PagoAdmin(admin.ModelAdmin):
     inlines = [NotificacionInline]
-    list_display = ("id_pago", "id_pedido", "referencia", "monto", "metodo_pago", "estado", "estado_pasarela", "firma_valida", "created_at")
+    monto_cop = _en_pesos("monto", "Monto")
+    list_display = ("id_pago", "id_pedido", "referencia", "monto_cop", "metodo_pago", "estado", "estado_pasarela", "firma_valida", "created_at")
     list_filter = (FechaRecenteFilter, "estado", "metodo_pago", "firma_valida")
     search_fields = ("id_usuario__username", "id_usuario__email", "id_pedido__id_pedido", "referencia", "transaction_id")
     ordering = ("-created_at",)
@@ -295,7 +322,8 @@ class PagoAdmin(admin.ModelAdmin):
 
 @admin.register(Envio)
 class EnvioAdmin(admin.ModelAdmin):
-    list_display = ("id_envio", "id_pedido", "id_productor", "id_municipio_origen", "trayecto_aplicado", "total_grupo", "estado", "created_at")
+    list_display = ("id_envio", "id_pedido", "id_productor", "id_municipio_origen", "trayecto_aplicado", "total_grupo_cop", "estado", "created_at")
+    total_grupo_cop = _en_pesos("total_grupo", "Total del envío")
     list_filter = (FechaRecenteFilter, "estado", "trayecto_aplicado")
     search_fields = ("id_productor__nombre", "id_pedido__id_pedido", "id_pedido__id_usuario__username")
     ordering = ("-created_at",)

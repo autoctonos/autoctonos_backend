@@ -27,6 +27,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
 
+from ..formato import pesos
 from ..models import DetallePedido, NotificacionEnviada, Pago
 from . import telegram
 
@@ -46,8 +47,7 @@ _MEDIOS = {
 # ---------------------------------------------------------------- formato
 
 def _cop(valor) -> str:
-    entero = int(Decimal(valor or 0).quantize(Decimal('1')))
-    return '$' + f'{entero:,}'.replace(',', '.')
+    return pesos(Decimal(valor or 0).quantize(Decimal('1')))
 
 
 def _url_backend(nombre: str, *args) -> str:
