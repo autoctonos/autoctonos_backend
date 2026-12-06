@@ -1086,6 +1086,12 @@ class ContactoAPITests(TestCase):
         self.assertEqual(self._post(autorizo_datos=False).status_code, 400)
         self.assertFalse(MensajeContacto.objects.exists())
 
+    def test_mismas_reglas_que_el_checkout(self):
+        from .models import MensajeContacto
+        self.assertEqual(self._post(nombre='Ana 123').status_code, 400)
+        self.assertEqual(self._post(telefono='3000000000').status_code, 400)
+        self.assertFalse(MensajeContacto.objects.exists())
+
     def test_bot_trampa_no_guarda(self):
         from .models import MensajeContacto
         self.assertEqual(self._post(sitio_web='http://spam').status_code, 201)
