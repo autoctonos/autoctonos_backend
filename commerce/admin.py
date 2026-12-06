@@ -227,6 +227,9 @@ class PedidoAdmin(admin.ModelAdmin):
         "version_politica_datos", "ip_consentimiento", "created_at",
     )
 
+    def has_add_permission(self, request):
+        return False  # los pedidos solo se crean desde el checkout (precios del backend)
+
     subtotal_productos_cop = _en_pesos("subtotal_productos", "Subtotal productos")
     envio_cop = _en_pesos("envio", "Envío")
     descuento_envio_cop = _en_pesos("descuento_envio", "Descuento envío")
@@ -298,6 +301,12 @@ class DetallePedidoAdmin(admin.ModelAdmin):
 
     list_display = ("id_detalle_pedido", "id_pedido", "id_producto", "cantidad", "precio_cop")
     precio_cop = _en_pesos("precio", "Precio")
+    subtotal_cop = _en_pesos("subtotal", "Subtotal")
+    fields = ("id_pedido", "id_envio", "id_producto", "cantidad", "precio_cop", "subtotal_cop", "peso_unitario_kg")
+    readonly_fields = fields
+
+    def has_add_permission(self, request):
+        return False
     search_fields = ("id_pedido__id_pedido", "id_producto__nombre")
     list_select_related = ("id_pedido", "id_pedido__id_usuario", "id_producto")
     list_per_page = 50
@@ -307,8 +316,27 @@ class DetallePedidoAdmin(admin.ModelAdmin):
 
 @admin.register(Pago)
 class PagoAdmin(admin.ModelAdmin):
+    """Solo lectura: el estado y el monto los fija la pasarela (Wompi), nunca el equipo."""
+
     inlines = [NotificacionInline]
     monto_cop = _en_pesos("monto", "Monto")
+    fieldsets = (
+        (None, {"fields": ("id_pedido", "referencia", "estado", "monto_cop", "metodo_pago")}),
+        ("Pasarela", {"fields": (
+            "estado_pasarela", "transaction_id", "firma_valida", "confirmado_en", "created_at",
+        )}),
+        ("Respuesta técnica de la pasarela", {"classes": ("collapse",), "fields": ("raw_response",)}),
+    )
+    readonly_fields = (
+        "id_pedido", "referencia", "estado", "monto_cop", "metodo_pago", "estado_pasarela",
+        "transaction_id", "firma_valida", "confirmado_en", "created_at", "raw_response",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
     list_display = ("id_pago", "id_pedido", "referencia", "monto_cop", "metodo_pago", "estado", "estado_pasarela", "firma_valida", "created_at")
     list_filter = (FechaRecenteFilter, "estado", "metodo_pago", "firma_valida")
     search_fields = ("id_usuario__username", "id_usuario__email", "id_pedido__id_pedido", "referencia", "transaction_id")
@@ -324,6 +352,31 @@ class PagoAdmin(admin.ModelAdmin):
 class EnvioAdmin(admin.ModelAdmin):
     list_display = ("id_envio", "id_pedido", "id_productor", "id_municipio_origen", "trayecto_aplicado", "total_grupo_cop", "estado", "created_at")
     total_grupo_cop = _en_pesos("total_grupo", "Total del envío")
+    subtotal_cop = _en_pesos("subtotal", "Subtotal productos")
+    valor_kilo_inicial_cop = _en_pesos("valor_kilo_inicial", "Valor primer kilo")
+    valor_kilo_adicional_cop = _en_pesos("valor_kilo_adicional", "Valor kilo adicional")
+    flete_cop = _en_pesos("flete", "Flete")
+    sobreflete_cop = _en_pesos("sobreflete", "Sobreflete")
+    empaque_cop = _en_pesos("empaque", "Empaque")
+    # Solo el estado logístico se edita; lo demás es la cotización congelada del pedido.
+    fieldsets = (
+        (None, {"fields": ("estado", "id_pedido", "id_productor", "id_municipio_origen")}),
+        ("Cotización en pesos (al crear el pedido)", {"fields": (
+            ("subtotal_cop", "flete_cop", "sobreflete_cop", "empaque_cop", "total_grupo_cop"),
+            ("trayecto_aplicado", "valor_kilo_inicial_cop", "valor_kilo_adicional_cop"),
+        )}),
+        ("Peso y entrega", {"fields": (
+            ("peso_bruto_kg", "peso_facturable_kg", "kilos_adicionales"),
+            ("peso_frio_kg", "neveras"), ("entrega_dias_min", "entrega_dias_max"), "created_at",
+        )}),
+    )
+    readonly_fields = (
+        "id_pedido", "id_productor", "id_municipio_origen", "subtotal_cop", "flete_cop",
+        "sobreflete_cop", "empaque_cop", "total_grupo_cop", "trayecto_aplicado",
+        "valor_kilo_inicial_cop", "valor_kilo_adicional_cop", "peso_bruto_kg",
+        "peso_facturable_kg", "kilos_adicionales", "peso_frio_kg", "neveras",
+        "entrega_dias_min", "entrega_dias_max", "created_at",
+    )
     list_filter = (FechaRecenteFilter, "estado", "trayecto_aplicado")
     search_fields = ("id_productor__nombre", "id_pedido__id_pedido", "id_pedido__id_usuario__username")
     ordering = ("-created_at",)
@@ -332,6 +385,9 @@ class EnvioAdmin(admin.ModelAdmin):
     list_max_show_all = 100
     show_full_result_count = False
     date_hierarchy = "created_at"
+
+    def has_add_permission(self, request):
+        return False
 
 
 

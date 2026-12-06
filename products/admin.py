@@ -5,6 +5,8 @@ from django.utils import timezone
 from django import forms
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+from commerce.formato import pesos
+
 from .iconos import IconoError, descargar_svg
 from .models import Categoria, Producto, ImagenProducto
 from .widgets import SelectorIconoCategoria
@@ -179,7 +181,7 @@ class ProductoAdmin(admin.ModelAdmin):
     list_display = (
         "nombre",
         "id_categoria",
-        "precio",
+        "precio_cop",
         "precio_con_descuento_display",
         "stock",
         "presentacion_completa_display",
@@ -230,11 +232,15 @@ class ProductoAdmin(admin.ModelAdmin):
     es_promocionado_display.boolean = True
     es_promocionado_display.short_description = "Promocionado"
     
+    @admin.display(description="Precio", ordering="precio")
+    def precio_cop(self, obj):
+        return pesos(obj.precio)
+
     def precio_con_descuento_display(self, obj):
         if obj.es_promocionado and obj.porcentaje_descuento:
             precio_original = obj.precio
             precio_descuento = obj.precio_con_descuento()
-            return f"{precio_original} → {precio_descuento} (-{obj.porcentaje_descuento}%)"
+            return f"{pesos(precio_original)} → {pesos(precio_descuento)} (-{obj.porcentaje_descuento:g}%)"
         return "-"
     precio_con_descuento_display.short_description = "Precio con Descuento"
 
