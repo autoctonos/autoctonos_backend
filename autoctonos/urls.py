@@ -42,6 +42,7 @@ urlpatterns = [
     path('api/productos/', include(product_url)),
     path('api/users/', include(user_url)),
     path('api/commerce/', include(commerce_url)),
+    path('api/contacto/', commerce_views.ContactoView.as_view(), name='contacto'),
     path('dashboard/', products_panel.product_dashboard, name='product-dashboard'),
     path('dashboard/<int:pk>/edit/', products_panel.product_update, name='product-update'),
     path('panel/', products_panel.formulario_productor, name='panel-productor'),

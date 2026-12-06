@@ -160,6 +160,7 @@ REST_FRAMEWORK = {
         'crear_pedido': '60/hour',
         'confirmar_pago': '600/hour',
         'consultar_pago': '120/hour',
+        'contacto': '10/hour',
     },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
@@ -172,6 +173,24 @@ WOMPI_EVENTS_SECRET = os.environ.get("WOMPI_EVENTS_SECRET", "")
 WOMPI_EXIGIR_PRODUCCION = not DEBUG
 WOMPI_PERMITIR_SANDBOX = os.environ.get("WOMPI_PERMITIR_SANDBOX", "").lower() in ("1", "true")
 WOMPI_EXPIRACION_HORAS = int(os.environ.get("WOMPI_EXPIRACION_HORAS", "12"))
+
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "smtp.gmail.com")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_USE_TLS = True
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_TIMEOUT = 10
+EMAIL_BACKEND = (
+    "django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST_USER
+    else "django.core.mail.backends.console.EmailBackend"
+)
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL") or (
+    f"Autóctonos <{EMAIL_HOST_USER}>" if EMAIL_HOST_USER else "Autóctonos <no-reply@localhost>"
+)
+EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO") or EMAIL_HOST_USER
+ADMIN_BASE_URL = os.environ.get("ADMIN_BASE_URL", "https://api.productosautoctonos.shop")
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "https://www.productosautoctonos.shop")
 
 from datetime import timedelta
 
@@ -190,7 +209,6 @@ CORS_ALLOWED_ORIGINS = [
     "http://autoctonos_frontend-app-1:3001",
     "http://localhost:4321",
     "http://127.0.0.1:4321",
-    # Producción ✅
     "https://productosautoctonos.shop",
     "https://www.productosautoctonos.shop",
     "https://autoctonos.vercel.app",

@@ -1,6 +1,8 @@
 import logging
 
+from django.db import transaction
 from django.db.models import Prefetch
+from django.utils import timezone
 from rest_framework import status, viewsets, permissions
 from rest_framework.permissions import AllowAny, BasePermission, SAFE_METHODS
 from rest_framework.response import Response
@@ -10,8 +12,9 @@ from rest_framework.views import APIView
 from products.models import ImagenProducto
 from shipping.services.exceptions import ErrorCotizacion
 
-from .models import Pedido, DetallePedido, Pago, Envio
+from .models import Pedido, DetallePedido, MensajeContacto, Pago, Envio
 from .serializers import (
+    ContactoSerializer,
     CrearPedidoRequestSerializer,
     CrearPedidoResponseSerializer,
     DetallePedidoSerializer,
@@ -19,6 +22,7 @@ from .serializers import (
     PagoSerializer,
     PedidoSerializer,
 )
+from .services import notificaciones
 from .services.order_creation import crear_pedido_pendiente
 from .services.wompi import (
     ConfiguracionWompiInvalida,
@@ -288,3 +292,28 @@ def _resumen_pedido_publico(id_pedido: int) -> dict | None:
         'entrega_dias_max': pedido.entrega_dias_max,
         'creado': pedido.created_at.isoformat(),
     }
+
+
+class ContactoView(APIView):
+    """Formulario /contacto de la tienda: guarda el mensaje y avisa al equipo por Telegram."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'contacto'
+
+    def post(self, request):
+        datos = ContactoSerializer(data=request.data)
+        datos.is_valid(raise_exception=True)
+        v = datos.validated_data
+        if v['sitio_web']:
+            # Bot: se responde como si nada para no darle pistas.
+            return Response({'ok': True}, status=status.HTTP_201_CREATED)
+        mensaje = MensajeContacto.objects.create(
+            nombre=v['nombre'], email=v['email'], telefono=v['telefono'], asunto=v['asunto'],
+            mensaje=v['mensaje'], referencia_pedido=v['referencia_pedido'],
+            autorizo_datos_en=timezone.now(), version_politica_datos=v['version_politica'],
+            ip=request.META.get('REMOTE_ADDR') or None,
+        )
+        transaction.on_commit(lambda: notificaciones.notificar_contacto(mensaje.pk))
+        return Response({'ok': True}, status=status.HTTP_201_CREATED)
