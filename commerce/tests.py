@@ -5,6 +5,7 @@ from decimal import Decimal
 from io import StringIO
 from unittest import mock
 
+from django.conf import settings
 from django.core.checks import Error, Warning
 from django.core.management import call_command
 from django.test import TestCase, override_settings
@@ -632,3 +633,93 @@ class CompradorSerializerTests(TestCase):
     def test_digito_verificacion_nit_conocido(self):
         # NIT de la DIAN: 800197268-4.
         self.assertEqual(digito_verificacion_nit('800197268'), 4)
+
+
+@override_settings(STORAGES={
+    **settings.STORAGES,
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+})
+class PedidoAdminTests(DatosEnvioMixin, TestCase):
+    """El admin de pedidos muestra el pago y no deja despachar ni cancelar a ciegas."""
+
+    def setUp(self):
+        from users.models import Usuario
+        self.crear_datos()
+        self.admin = Usuario.objects.create_superuser('jefe', 'jefe@example.com', 'clave-segura-123')
+        self.client.force_login(self.admin)
+        self.url_listado = reverse('admin:commerce_pedido_changelist')
+
+    def _pedido(self, estado_pago='pendiente', dias=0):
+        pedido, pago = crear_pedido_pendiente({
+            'comprador': COMPRADOR,
+            'id_municipio_destino': self.tunja.id_municipio,
+            'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
+        })
+        Pago.objects.filter(pk=pago.pk).update(estado=estado_pago)
+        if dias:
+            Pedido.objects.filter(pk=pedido.pk).update(created_at=timezone.now() - timedelta(days=dias))
+        pago.refresh_from_db()
+        return pedido, pago
+
+    def _accion(self, accion, *pedidos):
+        return self.client.post(self.url_listado, {
+            'action': accion,
+            '_selected_action': [p.pk for p in pedidos],
+        }, follow=True)
+
+    def _estado(self, pedido):
+        pedido.refresh_from_db()
+        return pedido.estado
+
+    def test_listado_muestra_pago_y_referencia(self):
+        _, pago = self._pedido('aprobado')
+        res = self.client.get(self.url_listado)
+        self.assertContains(res, pago.referencia)
+        self.assertContains(res, 'Aprobado')
+
+    def test_busca_por_referencia_aunque_sea_viejo(self):
+        _, pago = self._pedido('aprobado', dias=90)
+        self.assertNotContains(self.client.get(self.url_listado), pago.referencia)
+        self.assertContains(self.client.get(self.url_listado, {'q': pago.referencia}), pago.referencia)
+
+    def test_filtra_por_estado_de_pago(self):
+        _, aprobado = self._pedido('aprobado')
+        _, pendiente = self._pedido('pendiente')
+        res = self.client.get(self.url_listado, {'pago': 'aprobado'})
+        self.assertContains(res, aprobado.referencia)
+        self.assertNotContains(res, pendiente.referencia)
+
+    def test_pagina_de_pedido_viejo_abre_y_muestra_el_pago(self):
+        pedido, pago = self._pedido('aprobado', dias=90)
+        res = self.client.get(reverse('admin:commerce_pedido_change', args=[pedido.pk]))
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, pago.referencia)
+
+    def test_enviar_solo_pagados(self):
+        pagado, _ = self._pedido('aprobado')
+        sin_pagar, _ = self._pedido('pendiente')
+        self._accion('marcar_enviado', pagado, sin_pagar)
+        self.assertEqual(self._estado(pagado), 'enviado')
+        self.assertEqual(self._estado(sin_pagar), 'pendiente')
+        self.assertFalse(Envio.objects.filter(id_pedido=pagado).exclude(estado='camino').exists())
+
+    def test_entregar_solo_pagados_no_cancelados(self):
+        pagado, _ = self._pedido('aprobado')
+        sin_pagar, _ = self._pedido('pendiente')
+        self._accion('marcar_entregado', pagado, sin_pagar)
+        self.assertEqual(self._estado(pagado), 'entregado')
+        self.assertEqual(self._estado(sin_pagar), 'pendiente')
+
+    def test_cancelar_omite_pagados(self):
+        pagado, _ = self._pedido('aprobado')
+        sin_pagar, _ = self._pedido('pendiente')
+        res = self._accion('cancelar_pedidos', pagado, sin_pagar)
+        self.assertEqual(self._estado(pagado), 'pendiente')
+        self.assertEqual(self._estado(sin_pagar), 'cancelado')
+        self.assertContains(res, 'omitidos')
+
+    def test_grupos_fuera_del_admin(self):
+        self.assertEqual(self.client.get('/admin/auth/group/').status_code, 404)
+        res = self.client.get(reverse('admin:users_usuario_change', args=[self.admin.pk]))
+        self.assertEqual(res.status_code, 200)
+        self.assertNotContains(res, 'name="groups"')
