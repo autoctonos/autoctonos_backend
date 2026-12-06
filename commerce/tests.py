@@ -756,6 +756,15 @@ class PedidoAdminTests(DatosEnvioMixin, TestCase):
         self.assertContains(self.client.get(self.url_listado), pesos(pedido.total))
         for nombre in ('admin:commerce_pago_changelist', 'admin:commerce_envio_changelist'):
             self.assertEqual(self.client.get(reverse(nombre)).status_code, 200)
+        # Página del pago: monto formateado y sin casilla editable.
+        res = self.client.get(reverse('admin:commerce_pago_change', args=[pago.pk]))
+        self.assertContains(res, pesos(pago.monto))
+        self.assertNotContains(res, 'name="monto"')
+        envio = pedido.envios.first() if hasattr(pedido, 'envios') else Envio.objects.filter(id_pedido=pedido).first()
+        res = self.client.get(reverse('admin:commerce_envio_change', args=[envio.pk]))
+        self.assertContains(res, pesos(envio.total_grupo))
+        self.assertNotContains(res, 'name="flete"')
+        self.assertContains(res, 'name="estado"')
 
     def test_enviar_solo_pagados(self):
         pagado, _ = self._pedido('aprobado')
