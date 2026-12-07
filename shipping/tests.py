@@ -6,7 +6,8 @@ from io import StringIO
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -980,3 +981,63 @@ class AliasMunicipiosTests(TestCase):
         self.assertEqual(CoberturaMunicipio.objects.count(), len(self.CASOS))
         san_andres = CoberturaMunicipio.objects.get(municipio__nombre='San Andrés')
         self.assertEqual(san_andres.municipio.id_departamento.nombre, 'San Andrés y Providencia')
+
+
+_STORAGES_SIN_MANIFEST = {
+    **settings.STORAGES,
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+}
+
+
+@override_settings(STORAGES=_STORAGES_SIN_MANIFEST)
+class AdminNumerosLegiblesTests(DatosEnvioMixin, TestCase):
+    """El admin muestra y recibe pesos como 8.150 y el sobreflete como 2 (%)."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        self.crear_datos()
+        admin = get_user_model().objects.create_superuser('admin', 'a@a.co', 'pass')
+        self.client.force_login(admin)
+        self.url = reverse('admin:shipping_trayecto_changelist')
+
+    def test_lista_editable_legible(self):
+        res = self.client.get(self.url)
+        self.assertContains(res, 'value="8.150"')
+        self.assertContains(res, 'value="11.900"')
+        self.assertContains(res, 'value="2"')
+        self.assertNotContains(res, '8150,00')
+        self.assertNotContains(res, '0,0200')
+
+    def test_guardar_desde_la_lista(self):
+        trayectos = list(Trayecto.objects.order_by('jerarquia'))
+        datos = {
+            'form-TOTAL_FORMS': str(len(trayectos)), 'form-INITIAL_FORMS': str(len(trayectos)),
+            'form-MIN_NUM_FORMS': '0', 'form-MAX_NUM_FORMS': '1000', '_save': 'Save',
+        }
+        for i, t in enumerate(trayectos):
+            datos.update({
+                f'form-{i}-id_trayecto': str(t.pk),
+                f'form-{i}-valor_kilo_inicial': '9.000' if t == self.urbano else str(t.valor_kilo_inicial),
+                f'form-{i}-valor_kilo_adicional': str(t.valor_kilo_adicional),
+                f'form-{i}-sobreflete_minimo': '800',
+                f'form-{i}-porcentaje_sobreflete': '2,5' if t == self.urbano else '2',
+                f'form-{i}-dias_entrega_min': str(t.dias_entrega_min),
+                f'form-{i}-dias_entrega_max': str(t.dias_entrega_max),
+                f'form-{i}-activo': 'on',
+            })
+        res = self.client.post(self.url, datos)
+        self.assertEqual(res.status_code, 302, getattr(res, 'context', None) and res.context['cl'].formset.errors)
+        self.urbano.refresh_from_db()
+        self.zonal.refresh_from_db()
+        self.assertEqual(self.urbano.valor_kilo_inicial, Decimal('9000'))
+        self.assertEqual(self.urbano.porcentaje_sobreflete, Decimal('0.025'))
+        self.assertEqual(self.zonal.valor_kilo_inicial, Decimal('11900'))
+        self.assertEqual(self.zonal.porcentaje_sobreflete, Decimal('0.02'))
+
+    def test_otras_paginas_cargan(self):
+        for nombre in ('promocionenvio', 'configuracionempaque', 'coberturamunicipio'):
+            with self.subTest(nombre=nombre):
+                self.assertEqual(self.client.get(reverse(f'admin:shipping_{nombre}_changelist')).status_code, 200)
+        res = self.client.get(reverse('admin:shipping_trayecto_change', args=[self.urbano.pk]))
+        self.assertContains(res, 'value="8.150"')
+        self.assertContains(res, '2 = 2 %')

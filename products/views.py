@@ -1,6 +1,7 @@
 from django.http import HttpResponseForbidden, HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from rest_framework import viewsets, permissions
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 from .models import Producto, Categoria, ImagenProducto
@@ -126,6 +127,15 @@ def product_export(request):
         "Productor", "Correo productor", "Teléfono productor", "Ubicación productor",
     ])
 
+    def celda(valor, formato):
+        """Número de verdad (se puede sumar en Excel) que se ve como $18.000 o 0,6."""
+        if valor is None:
+            return None
+        c = WriteOnlyCell(ws, value=valor)
+        c.number_format = formato
+        return c
+
+    pesos_xlsx = '"$"#,##0'
     for producto in queryset.iterator():
         municipio_origen = producto.municipio_origen
         productor = producto.id_productor
@@ -135,9 +145,9 @@ def product_export(request):
         ws.append([
             producto.nombre,
             producto.id_categoria.nombre if producto.id_categoria else "",
-            float(producto.precio),
-            precio_con_descuento,
-            float(producto.porcentaje_descuento) if producto.porcentaje_descuento else None,
+            celda(float(producto.precio), pesos_xlsx),
+            celda(precio_con_descuento, pesos_xlsx),
+            celda(float(producto.porcentaje_descuento) if producto.porcentaje_descuento else None, "0"),
             producto.stock,
             producto.get_presentacion_completa(),
             float(producto.peso_kg) if producto.peso_kg else None,

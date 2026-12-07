@@ -5,7 +5,8 @@ from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 
-from .formato import pesos
+from autoctonos.campos import en_pesos, en_unidad
+
 from .models import DetallePedido, Envio, GrupoTelegram, MensajeContacto, NotificacionEnviada, Pago, Pedido
 
 
@@ -124,14 +125,11 @@ def cancelar_pedidos(modeladmin, request, queryset):
     )
 
 
-def _en_pesos(campo, etiqueta):
-    """Columna o campo de solo lectura que muestra un valor de dinero como `$5.700`."""
+_en_pesos = en_pesos
 
-    @admin.display(description=etiqueta, ordering=campo)
-    def mostrar(self, obj):
-        return pesos(getattr(obj, campo))
 
-    return mostrar
+def _en_kg(campo, etiqueta):
+    return en_unidad(campo, etiqueta, "kg")
 
 
 class DetallePedidoInline(admin.TabularInline):
@@ -302,7 +300,8 @@ class DetallePedidoAdmin(admin.ModelAdmin):
     list_display = ("id_detalle_pedido", "id_pedido", "id_producto", "cantidad", "precio_cop")
     precio_cop = _en_pesos("precio", "Precio")
     subtotal_cop = _en_pesos("subtotal", "Subtotal")
-    fields = ("id_pedido", "id_envio", "id_producto", "cantidad", "precio_cop", "subtotal_cop", "peso_unitario_kg")
+    peso_unitario_kg_txt = _en_kg("peso_unitario_kg", "Peso unitario")
+    fields = ("id_pedido", "id_envio", "id_producto", "cantidad", "precio_cop", "subtotal_cop", "peso_unitario_kg_txt")
     readonly_fields = fields
 
     def has_add_permission(self, request):
@@ -358,6 +357,8 @@ class EnvioAdmin(admin.ModelAdmin):
     flete_cop = _en_pesos("flete", "Flete")
     sobreflete_cop = _en_pesos("sobreflete", "Sobreflete")
     empaque_cop = _en_pesos("empaque", "Empaque")
+    peso_bruto_kg_txt = _en_kg("peso_bruto_kg", "Peso bruto")
+    peso_frio_kg_txt = _en_kg("peso_frio_kg", "Peso en frío")
     # Solo el estado logístico se edita; lo demás es la cotización congelada del pedido.
     fieldsets = (
         (None, {"fields": ("estado", "id_pedido", "id_productor", "id_municipio_origen")}),
@@ -366,15 +367,15 @@ class EnvioAdmin(admin.ModelAdmin):
             ("trayecto_aplicado", "valor_kilo_inicial_cop", "valor_kilo_adicional_cop"),
         )}),
         ("Peso y entrega", {"fields": (
-            ("peso_bruto_kg", "peso_facturable_kg", "kilos_adicionales"),
-            ("peso_frio_kg", "neveras"), ("entrega_dias_min", "entrega_dias_max"), "created_at",
+            ("peso_bruto_kg_txt", "peso_facturable_kg", "kilos_adicionales"),
+            ("peso_frio_kg_txt", "neveras"), ("entrega_dias_min", "entrega_dias_max"), "created_at",
         )}),
     )
     readonly_fields = (
         "id_pedido", "id_productor", "id_municipio_origen", "subtotal_cop", "flete_cop",
         "sobreflete_cop", "empaque_cop", "total_grupo_cop", "trayecto_aplicado",
-        "valor_kilo_inicial_cop", "valor_kilo_adicional_cop", "peso_bruto_kg",
-        "peso_facturable_kg", "kilos_adicionales", "peso_frio_kg", "neveras",
+        "valor_kilo_inicial_cop", "valor_kilo_adicional_cop", "peso_bruto_kg_txt",
+        "peso_facturable_kg", "kilos_adicionales", "peso_frio_kg_txt", "neveras",
         "entrega_dias_min", "entrega_dias_max", "created_at",
     )
     list_filter = (FechaRecenteFilter, "estado", "trayecto_aplicado")

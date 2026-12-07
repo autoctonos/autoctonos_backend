@@ -106,6 +106,28 @@ class ProductDashboardTests(TestCase):
         self.assertContains(response, 'Agregar producto')
         self.assertContains(response, 'Administración')
 
+    def test_admin_y_excel_con_numeros_legibles(self):
+        producto = Producto.objects.create(
+            id_categoria=self.categoria, nombre='Queso', descripcion='Campesino',
+            precio=Decimal('18000.00'), stock=3, presentacion='Un', peso_kg=Decimal('0.600'),
+            id_productor=self.productor, estado='aprobado',
+        )
+        admin = get_user_model().objects.create_superuser('super', 's@s.co', 'pass')
+        self.client.force_login(admin)
+        res = self.client.get(reverse('admin:products_producto_change', args=[producto.pk]))
+        self.assertContains(res, 'value="18.000"')
+        self.assertContains(res, 'value="0,6"')
+        self.assertNotContains(res, '18000.00')
+        lista = self.client.get(reverse('admin:products_producto_changelist'))
+        self.assertContains(lista, 'value="0,6"')
+
+        from openpyxl import load_workbook
+        res = self.client.get(reverse('product-export'))
+        hoja = load_workbook(BytesIO(res.content)).active
+        precio = hoja.cell(row=2, column=3)
+        self.assertEqual(precio.value, 18000)
+        self.assertEqual(precio.number_format, '"$"#,##0')
+
     def _post_producto(self, *fotos, **extra):
         datos = {
             'id_categoria': self.categoria.id_categoria,
