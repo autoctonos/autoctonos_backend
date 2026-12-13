@@ -34,3 +34,9 @@ class ProductorSerializer(serializers.ModelSerializer):
             'ubicacion',
             'created_at',
         ]
+        # Datos personales del productor (Ley 1581): la lista es pública, así que nunca se
+        # devuelven. Staff puede escribirlos por API y los ve en el admin.
+        extra_kwargs = {
+            'telefono': {'write_only': True},
+            'correo': {'write_only': True},
+        }

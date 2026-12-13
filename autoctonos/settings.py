@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     'drf_yasg',
     'corsheaders',
     'rest_framework_simplejwt',
+    'axes',
 ]
 
 MIDDLEWARE = [
@@ -64,7 +65,30 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Último: convierte un intento bloqueado en 429 (admin y /api/token/).
+    'axes.middleware.AxesMiddleware',
 ]
+
+AUTHENTICATION_BACKENDS = [
+    'axes.backends.AxesStandaloneBackend',
+    'django.contrib.auth.backends.ModelBackend',
+]
+
+# Fuerza bruta: 10 contraseñas fallidas desde una IP la bloquean 1 hora, en el admin y en
+# /api/token/ (simplejwt pasa por `authenticate`). Por IP y no por usuario, para que nadie
+# pueda dejar a un admin sin acceso fallando su usuario desde otra red.
+# Desbloquear: `python manage.py axes_reset_ip <ip>` o `axes_reset`.
+AXES_FAILURE_LIMIT = 10
+AXES_COOLOFF_TIME = 1  # horas
+AXES_LOCKOUT_PARAMETERS = ['ip_address']
+AXES_RESET_ON_SUCCESS = True
+AXES_CLIENT_IP_CALLABLE = 'autoctonos.seguridad.ip_cliente'
+
+# Sesión del admin/dashboard: una jornada, no las 2 semanas por defecto.
+SESSION_COOKIE_AGE = 8 * 60 * 60
+
+# El panel abierto recibe a lo sumo 4 fotos; el resto se corta antes de procesar.
+DATA_UPLOAD_MAX_NUMBER_FILES = 10
 
 ROOT_URLCONF = 'autoctonos.urls'
 
@@ -161,7 +185,11 @@ REST_FRAMEWORK = {
         'confirmar_pago': '600/hour',
         'consultar_pago': '120/hour',
         'contacto': '10/hour',
+        'token': '20/hour',
     },
+    # Detrás de Caddy (un proxy): DRF toma la IP que Caddy agrega al final de
+    # X-Forwarded-For, no la que manda el cliente. Sin la cabecera usa REMOTE_ADDR.
+    'NUM_PROXIES': 1,
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
 }
@@ -207,17 +235,20 @@ SIMPLE_JWT = {
 }
 
 CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://localhost:3001",
-    "http://autoctonos_frontend-app-1:3000",
-    "http://autoctonos_frontend-app-1:3001",
-    "http://localhost:4321",
-    "http://127.0.0.1:4321",
     "https://productosautoctonos.shop",
     "https://www.productosautoctonos.shop",
     "https://autoctonos.vercel.app",
     "https://www.autoctonos.vercel.app",
 ]
+if DEBUG:
+    CORS_ALLOWED_ORIGINS += [
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://autoctonos_frontend-app-1:3000",
+        "http://autoctonos_frontend-app-1:3001",
+        "http://localhost:4321",
+        "http://127.0.0.1:4321",
+    ]
 
 import cloudinary
 import cloudinary.uploader

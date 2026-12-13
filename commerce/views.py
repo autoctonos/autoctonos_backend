@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from autoctonos.seguridad import ip_cliente
 from products.models import ImagenProducto
 from shipping.services.exceptions import ErrorCotizacion
 
@@ -44,7 +45,10 @@ _PASARELA_NO_DISPONIBLE = {
 
 
 class IsAdminOrOwner(BasePermission):
-    """Admins pueden todo. Usuarios solo ven/modifican sus propios registros."""
+    """Admins ven todo; cada usuario solo lo suyo. Los viewsets que la usan son de solo
+    lectura: pedidos y pagos se crean por `pedidos/crear/` y cambian por Wompi o el admin.
+    Nunca volverlos `ModelViewSet`: DRF no revisa permisos de objeto en `create`, y un
+    usuario con sesión podría registrar un `Pago` aprobado para cualquier pedido."""
     def has_permission(self, request, view):
         return request.user and request.user.is_authenticated
 
@@ -58,7 +62,7 @@ class IsAdminOrOwner(BasePermission):
         return False
 
 
-class PedidoViewSet(viewsets.ModelViewSet):
+class PedidoViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Pedido.objects.all()
     serializer_class = PedidoSerializer
     permission_classes = [IsAdminOrOwner]
@@ -70,7 +74,7 @@ class PedidoViewSet(viewsets.ModelViewSet):
         return Pedido.objects.filter(id_usuario=user)
 
 
-class DetallePedidoViewSet(viewsets.ModelViewSet):
+class DetallePedidoViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = DetallePedido.objects.all()
     serializer_class = DetallePedidoSerializer
     permission_classes = [IsAdminOrOwner]
@@ -82,7 +86,7 @@ class DetallePedidoViewSet(viewsets.ModelViewSet):
         return DetallePedido.objects.filter(id_pedido__id_usuario=user)
 
 
-class PagoViewSet(viewsets.ModelViewSet):
+class PagoViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Pago.objects.all()
     serializer_class = PagoSerializer
     permission_classes = [IsAdminOrOwner]
@@ -94,7 +98,7 @@ class PagoViewSet(viewsets.ModelViewSet):
         return Pago.objects.filter(id_pedido__id_usuario=user)
 
 
-class EnvioViewSet(viewsets.ModelViewSet):
+class EnvioViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Envio.objects.all()
     serializer_class = EnvioSerializer
     permission_classes = [IsAdminOrOwner]
@@ -313,7 +317,7 @@ class ContactoView(APIView):
             nombre=v['nombre'], email=v['email'], telefono=v['telefono'], asunto=v['asunto'],
             mensaje=v['mensaje'], referencia_pedido=v['referencia_pedido'],
             autorizo_datos_en=timezone.now(), version_politica_datos=v['version_politica'],
-            ip=request.META.get('REMOTE_ADDR') or None,
+            ip=ip_cliente(request) or None,
         )
         transaction.on_commit(lambda: notificaciones.notificar_contacto(mensaje.pk))
         return Response({'ok': True}, status=status.HTTP_201_CREATED)

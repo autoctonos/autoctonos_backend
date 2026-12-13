@@ -8,6 +8,7 @@ from commerce import views as commerce_views
 from drf_yasg import openapi
 from drf_yasg.views import get_schema_view
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework.throttling import ScopedRateThrottle
 from django.conf.urls.static import static
 from django.conf import settings
 from products import urls as product_url
@@ -27,6 +28,17 @@ schema_view = get_schema_view(
     permission_classes=(permissions.IsAdminUser,),
 )
 
+class TokenView(TokenObtainPairView):
+    """Login por API con límite propio (además del bloqueo de django-axes)."""
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'token'
+
+
+class TokenRefrescoView(TokenRefreshView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'token'
+
+
 router = routers.DefaultRouter()
 
 admin.site.site_header = "Autóctonos · Administración"
@@ -37,8 +49,8 @@ urlpatterns = [
     path('api/', include(router.urls)),
     path('docs/', schema_view.with_ui('swagger', cache_timeout=0), name='schema-swagger-ui'),
     path("admin/", admin.site.urls),
-    path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('api/token/', TokenView.as_view(), name='token_obtain_pair'),
+    path('api/token/refresh/', TokenRefrescoView.as_view(), name='token_refresh'),
     path('api/productos/', include(product_url)),
     path('api/users/', include(user_url)),
     path('api/commerce/', include(commerce_url)),

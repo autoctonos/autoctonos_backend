@@ -9,6 +9,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.core.exceptions import ValidationError
 from django.conf import settings as _settings
+from django.http import HttpRequest
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.contrib.auth import get_user_model
@@ -95,12 +96,12 @@ class ProductDashboardTests(TestCase):
         self.assertIn('/admin/login/', response.url)
 
     def test_dashboard_rejects_non_admin(self):
-        self.client.login(username='user', password='pass')
+        self.client.login(request=HttpRequest(), username='user', password='pass')
         response = self.client.get(reverse('product-dashboard'))
         self.assertEqual(response.status_code, 403)
 
     def test_dashboard_loads_for_admin(self):
-        self.client.login(username='admin', password='pass')
+        self.client.login(request=HttpRequest(), username='admin', password='pass')
         response = self.client.get(reverse('product-dashboard'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Agregar producto')
@@ -146,7 +147,7 @@ class ProductDashboardTests(TestCase):
         return self.client.post(reverse('product-dashboard'), datos, follow=True)
 
     def test_admin_can_add_product_with_image(self):
-        self.client.login(username='admin', password='pass')
+        self.client.login(request=HttpRequest(), username='admin', password='pass')
         with _media_temporal():
             response = self._post_producto(_foto('test.png', (1200, 900), fmt='PNG'))
             self.assertEqual(response.status_code, 200)
@@ -164,7 +165,7 @@ class ProductDashboardTests(TestCase):
                 self.assertEqual(Image.open(f).size[0], Image.open(guardada.path).size[1])
 
     def test_dashboard_rechaza_foto_pequena(self):
-        self.client.login(username='admin', password='pass')
+        self.client.login(request=HttpRequest(), username='admin', password='pass')
         with _media_temporal():
             response = self._post_producto(_foto('mini.jpg', (500, 340)))
         self.assertEqual(Producto.objects.count(), 0)
@@ -172,7 +173,7 @@ class ProductDashboardTests(TestCase):
         self.assertContains(response, '«mini.jpg»')
 
     def test_admin_can_update_product(self):
-        self.client.login(username='admin', password='pass')
+        self.client.login(request=HttpRequest(), username='admin', password='pass')
         producto = Producto.objects.create(
             id_categoria=self.categoria,
             nombre='Old',
@@ -207,7 +208,7 @@ class ProductDashboardTests(TestCase):
         for nombre, productor in (('Del roble', self.productor), ('Del otro', otro)):
             Producto.objects.create(id_categoria=self.categoria, nombre=nombre, descripcion='x',
                                     precio=1000, stock=1, id_productor=productor)
-        self.client.login(username='admin', password='pass')
+        self.client.login(request=HttpRequest(), username='admin', password='pass')
         response = self.client.get(reverse('product-dashboard'), {'productor': otro.pk})
         self.assertContains(response, 'Del otro')
         self.assertNotContains(response, 'Del roble')
