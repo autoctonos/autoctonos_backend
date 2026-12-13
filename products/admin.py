@@ -5,6 +5,7 @@ from django.utils import timezone
 from django import forms
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+from autoctonos.campos import NumerosLegiblesAdmin
 from commerce.formato import pesos
 
 from .iconos import IconoError, descargar_svg
@@ -175,7 +176,8 @@ class ImagenProductoInline(admin.TabularInline):
 
 
 @admin.register(Producto)
-class ProductoAdmin(admin.ModelAdmin):
+class ProductoAdmin(NumerosLegiblesAdmin, admin.ModelAdmin):
+    campos_pesos = ("precio",)
     inlines = [ImagenProductoInline]
     form = ProductoAdminForm
     list_display = (

@@ -165,6 +165,10 @@ REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
 }
+if not DEBUG:
+    # En producción sólo JSON: la API navegable de DRF expone docstrings, nombres de rutas y
+    # formularios a cualquiera que abra una URL del API en el navegador.
+    REST_FRAMEWORK['DEFAULT_RENDERER_CLASSES'] = ('rest_framework.renderers.JSONRenderer',)
 
 WOMPI_PUBLIC_KEY = os.environ.get("WOMPI_PUBLIC_KEY", "")
 WOMPI_PRIVATE_KEY = os.environ.get("WOMPI_PRIVATE_KEY", "")

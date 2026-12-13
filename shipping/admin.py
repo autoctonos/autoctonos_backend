@@ -1,10 +1,14 @@
 from django.contrib import admin
 
+from autoctonos.campos import NumerosLegiblesAdmin, en_unidad
+
 from .models import CoberturaMunicipio, ConfiguracionEmpaque, PromocionEnvio, Trayecto
 
 
 @admin.register(Trayecto)
-class TrayectoAdmin(admin.ModelAdmin):
+class TrayectoAdmin(NumerosLegiblesAdmin, admin.ModelAdmin):
+    campos_pesos = ("valor_kilo_inicial", "valor_kilo_adicional", "sobreflete_minimo")
+    campos_porcentaje_fraccion = ("porcentaje_sobreflete",)
     list_display = (
         "nombre",
         "codigo",
@@ -50,17 +54,18 @@ class TieneOrigenFilter(admin.SimpleListFilter):
 
 
 @admin.register(CoberturaMunicipio)
-class CoberturaMunicipioAdmin(admin.ModelAdmin):
+class CoberturaMunicipioAdmin(NumerosLegiblesAdmin, admin.ModelAdmin):
     list_display = (
         "municipio",
         "departamento",
         "provincia",
         "trayecto_origen",
         "trayecto_destino",
-        "distancia_km_tunja",
+        "distancia_km",
         "activo",
     )
     list_editable = ("trayecto_origen", "trayecto_destino", "activo")
+    distancia_km = en_unidad("distancia_km_tunja", "Distancia a Tunja", "km")
     list_filter = ("activo", "trayecto_origen", "trayecto_destino", TieneOrigenFilter,
                    "municipio__id_departamento")
     search_fields = ("municipio__nombre", "municipio__id_departamento__nombre", "provincia")
@@ -74,14 +79,15 @@ class CoberturaMunicipioAdmin(admin.ModelAdmin):
 
 
 @admin.register(ConfiguracionEmpaque)
-class ConfiguracionEmpaqueAdmin(admin.ModelAdmin):
+class ConfiguracionEmpaqueAdmin(NumerosLegiblesAdmin, admin.ModelAdmin):
     list_display = ("__str__", "capacidad_kg", "activo", "updated_at")
     list_editable = ("capacidad_kg", "activo")
     exclude = ("costo_nevera",)
 
 
 @admin.register(PromocionEnvio)
-class PromocionEnvioAdmin(admin.ModelAdmin):
+class PromocionEnvioAdmin(NumerosLegiblesAdmin, admin.ModelAdmin):
+    campos_pesos = ("umbral_subtotal", "tope_cubierto")
     list_display = (
         "__str__",
         "umbral_subtotal",

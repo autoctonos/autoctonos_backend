@@ -4,6 +4,8 @@ from decimal import Decimal, InvalidOperation
 from django import forms
 from django.core.exceptions import ValidationError
 
+from autoctonos.campos import CampoDecimal
+
 from .imagenes import GUIA as GUIA_FOTOS, validar_imagen_producto
 from .models import Producto, estado_choices
 from locations.models import Municipio
@@ -84,13 +86,8 @@ class PrecioField(forms.CharField):
             raise ValidationError("Escribe el precio solo con números, por ejemplo 18.000.")
 
 
-class DecimalComaField(forms.DecimalField):
-    """En Colombia se escribe «0,6». Acepta coma o punto como separador decimal."""
-
-    def to_python(self, value):
-        if isinstance(value, str):
-            value = value.strip().replace(" ", "").replace(",", ".")
-        return super().to_python(value)
+# «0,6» o «0.6»: el mismo campo que usa el admin.
+DecimalComaField = CampoDecimal
 
 
 # Celular colombiano: 10 dígitos, prefijos 30x, 31x, 32x, 33x o 35x. Misma regla que el
