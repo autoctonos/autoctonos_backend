@@ -22,6 +22,7 @@ from django.utils import translation
 from django.views.decorators.cache import never_cache
 from functools import wraps
 
+from autoctonos.seguridad import ip_cliente
 from producers.models import Productor
 
 from .forms import FOTOS_MAX, FOTOS_MIN, ProductoForm, ProductoPublicoForm
@@ -200,8 +201,7 @@ def _procesar(request, form_class, *, instance, exito_url, publico=False, form_k
 
 
 def _ip(request):
-    reenviada = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    return reenviada.split(",")[0].strip() or request.META.get("REMOTE_ADDR", "")
+    return ip_cliente(request)
 
 
 def _supera_limite(request):

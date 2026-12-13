@@ -636,6 +636,54 @@ class LimpiarPedidosAbandonadosTests(DatosEnvioMixin, TestCase):
         self.assertEqual(en_curso.estado, 'pendiente')
 
 
+class ApiPedidosSoloLecturaTests(DatosEnvioMixin, TestCase):
+    """Pedidos, pagos, envíos y detalles: solo lectura por API, y cada quien ve lo suyo."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+        from users.models import Usuario
+        self.crear_datos()
+        self.cliente = APIClient()
+        self.dueno = Usuario.objects.create_user('dueno', password='x')
+        self.otro = Usuario.objects.create_user('otro', password='x')
+        self.staff = Usuario.objects.create_user('equipo', password='x', is_staff=True)
+        self.pedido, self.pago = crear_pedido_pendiente({
+            'comprador': COMPRADOR,
+            'id_municipio_destino': self.tunja.id_municipio,
+            'items': [{'id_producto': self.queso.id_producto, 'cantidad': 1}],
+        })
+        Pedido.objects.filter(pk=self.pedido.pk).update(id_usuario=self.dueno)
+
+    def test_no_se_puede_crear_ni_modificar_un_pago(self):
+        self.cliente.force_authenticate(self.dueno)
+        url = '/api/commerce/pagos/'
+        creado = self.cliente.post(url, {
+            'id_pedido': self.pedido.pk, 'metodo_pago': 'wompi', 'estado': 'aprobado',
+            'monto': '1.00', 'moneda': 'COP',
+        }, format='json')
+        self.assertEqual(creado.status_code, 405)
+        detalle = f'{url}{self.pago.pk}/'
+        self.assertEqual(self.cliente.patch(detalle, {'estado': 'aprobado'}, format='json').status_code, 405)
+        self.assertEqual(self.cliente.delete(detalle).status_code, 405)
+        self.pago.refresh_from_db()
+        self.assertEqual(self.pago.estado, 'pendiente')
+        self.assertEqual(Pago.objects.count(), 1)
+
+    def test_ni_siquiera_staff_escribe_por_api(self):
+        self.cliente.force_authenticate(self.staff)
+        for ruta in ('pedidos', 'pagos', 'envios', 'detalle_pedidos'):
+            self.assertEqual(self.cliente.post(f'/api/commerce/{ruta}/', {}, format='json').status_code, 405, ruta)
+
+    def test_cada_quien_ve_solo_lo_suyo(self):
+        self.cliente.force_authenticate(self.dueno)
+        self.assertEqual(self.cliente.get('/api/commerce/pedidos/').json()['count'], 1)
+        self.cliente.force_authenticate(self.otro)
+        self.assertEqual(self.cliente.get('/api/commerce/pedidos/').json()['count'], 0)
+        self.assertEqual(self.cliente.get(f'/api/commerce/pedidos/{self.pedido.pk}/').status_code, 404)
+        self.cliente.force_authenticate(None)
+        self.assertEqual(self.cliente.get('/api/commerce/pagos/').status_code, 401)
+
+
 class CompradorSerializerTests(TestCase):
     """Espejo de `astro_frontend/src/lib/validation/checkout.ts`."""
 

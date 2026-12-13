@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from .campos import CampoDecimal, CampoPesos, CampoPorcentajeFraccion, PesosInput, PorcentajeInput, DecimalInput
 
@@ -64,3 +64,51 @@ class CampoPorcentajeFraccionTests(SimpleTestCase):
     def test_demasiados_decimales(self):
         with self.assertRaises(ValidationError):
             self.campo.clean('2,555')
+
+
+# Sin collectstatic en tests: el admin renderiza `{% static %}` sin manifiesto.
+_STORAGES_SIN_MANIFEST = {
+    'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'},
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+}
+
+
+class IpClienteTests(SimpleTestCase):
+    """La IP para límites y bloqueos es la que agrega Caddy, no la que inventa el cliente."""
+
+    def _ip(self, **meta):
+        from django.test import RequestFactory
+        from .seguridad import ip_cliente
+        return ip_cliente(RequestFactory().get('/', **meta))
+
+    def test_toma_la_ultima_de_x_forwarded_for(self):
+        self.assertEqual(self._ip(HTTP_X_FORWARDED_FOR='1.1.1.1, 203.0.113.7'), '203.0.113.7')
+
+    def test_sin_cabecera_usa_remote_addr(self):
+        self.assertEqual(self._ip(REMOTE_ADDR='198.51.100.2'), '198.51.100.2')
+
+
+@override_settings(STORAGES=_STORAGES_SIN_MANIFEST)
+class BloqueoFuerzaBrutaTests(TestCase):
+    """django-axes: tras 10 contraseñas fallidas desde una IP, admin y /api/token/ responden 429."""
+
+    def setUp(self):
+        from users.models import Usuario
+        Usuario.objects.create_superuser('admin', password='correcta-larga-123')
+
+    def test_admin_se_bloquea_y_tambien_el_token(self):
+        for _ in range(10):
+            self.client.post('/admin/login/', {'username': 'admin', 'password': 'mala'}, REMOTE_ADDR='203.0.113.9')
+        bloqueado = self.client.post('/admin/login/', {'username': 'admin', 'password': 'correcta-larga-123'},
+                                     REMOTE_ADDR='203.0.113.9')
+        self.assertEqual(bloqueado.status_code, 429)
+        token = self.client.post('/api/token/', {'username': 'admin', 'password': 'correcta-larga-123'},
+                                 REMOTE_ADDR='203.0.113.9', content_type='application/json')
+        self.assertNotEqual(token.status_code, 200)
+
+    def test_otra_ip_sigue_entrando(self):
+        for _ in range(10):
+            self.client.post('/admin/login/', {'username': 'admin', 'password': 'mala'}, REMOTE_ADDR='203.0.113.9')
+        token = self.client.post('/api/token/', {'username': 'admin', 'password': 'correcta-larga-123'},
+                                 REMOTE_ADDR='198.51.100.4', content_type='application/json')
+        self.assertEqual(token.status_code, 200)
